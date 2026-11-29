@@ -608,6 +608,7 @@ $('x-search').oninput = renderSide;
       document.querySelector('h1').textContent = 'Incognito results';
       const job = await getJson(`/api/runs/${encodeURIComponent(privateRun)}`);
       document.querySelector('.cw-context').textContent = `${job.method === 'B' ? 'Method B · Layout-aware' : 'Method A'} · Private session`;
+      if (job.method === 'B') document.title = 'Coastwise · Method B private results';
       $('x-private-expiry').textContent = `Incognito · Temporary files expire ${new Date(job.expires_at * 1000).toLocaleString()}.`;
       document.querySelector('.snapshot a').href = scopedUrl('/api/extraction/download?scope=method_a_one_shot');
       $('x-private-delete').onclick = async () => {

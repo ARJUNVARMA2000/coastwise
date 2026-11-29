@@ -1,5 +1,7 @@
 # Coastwise · Method A
 
+Two PDF readers share this app and its output tables: Method A (native text, used by the saved library) and Method B (layout-aware, incognito uploads; client sign-ins always use it). Each run's `manifest.csv` names its method. The value `method-a-one-shot-1` names the shared table format. A preview or a run that extracts nothing produces no result tables.
+
 Extract concise, source-linked findings from native-text PDF inspection reports.
 
 **PDF native text → bounded chunks → one extraction-and-grade call per chunk → local validation → defect tables, PDF evidence and exports.**

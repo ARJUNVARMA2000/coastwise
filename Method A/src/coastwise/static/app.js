@@ -51,6 +51,10 @@ async function start(preview) {
   if (!uploadId || busy) return;
   error('');
   if (!preview && !settings.has_server_key && !$('apiKey').value.trim()) {
+    if (settings.own_key_required) {
+      document.querySelector('.settings-details').open = true; $('apiKey').focus();
+      return error('Enter your own OpenRouter API key under “Connection and run settings”, then click “Extract and grade defects”. “Preview source” does not extract anything.');
+    }
     if (settings.hosted) return error('The workspace API key has not been configured yet. Ask the workspace owner to add the OpenRouter key in the hosting settings.');
     document.querySelector('.settings-details').open = true; $('apiKey').focus();
     return error('Add your OpenRouter API key in Connection and run settings, or preview the source for free.');
@@ -81,6 +85,7 @@ async function poll(expectedId=runId) {
     if (['queued','running'].includes(job.status)) return setTimeout(()=>poll(expectedId),1800);
     $('progressPanel').hidden = true; setBusy(false);
     if (['failed','skipped','unavailable'].includes(job.status)) {
+      $('workspaceTitle').textContent = job.filename || 'Report';
       $('failurePanel').hidden = false; $('failureMessage').textContent = job.stage; return;
     }
     const loaded = await api(`/api/runs/${expectedId}/result`);

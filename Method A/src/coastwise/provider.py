@@ -49,6 +49,13 @@ class OpenRouter:
         resp.raise_for_status()
         return resp.json()["data"]
 
+    async def check_key(self):
+        """The model catalog is public, so it cannot catch a bad key. Ask about the key itself before any
+        report text is sent. Only a clear rejection stops the run."""
+        checked = await self.http.get("key", headers={"Authorization": f"Bearer {self.api_key}"})
+        if checked.status_code == 401:
+            raise ModelError("OpenRouter rejected the API key (HTTP 401). Check the key; no report text was sent.")
+
     async def preflight(self, tools: bool = False):
         if not self.api_key:
             raise ModelError("Add an OpenRouter API key or configure OPENROUTER_API_KEY on the server.")

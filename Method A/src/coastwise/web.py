@@ -758,8 +758,12 @@ def execute_run(directory: Path, job: dict, run_config: RunConfig | ScoringWebCo
             terminal = job.pop("result_status", "complete")
             if terminal != "complete" and not preview:
                 final_stage = f"{label} partial results — review coverage limitations"
+            if terminal == "failed" and not preview:
+                final_stage = ("Extraction failed: nothing was extracted. This does not mean the report has no "
+                               f"defects. Reason: {job.get('failure_reason', 'unknown')}")[:400]
             job.update(status="complete" if preview else terminal,
-                       stage="Preview ready" if preview else final_stage, artifacts_ready_at=time.time())
+                       stage="Preview only: nothing was extracted" if preview else final_stage,
+                       artifacts_ready_at=time.time())
         except (RuntimeError, ValueError, TypeError, OSError, KeyError) as exc:
             job.update(status="failed", stage=str(exc)[:400])
             # Exception text contains no request headers or credentials.
@@ -780,6 +784,14 @@ FOUR_TABLE_FILES = ["structures.csv", "inspections.csv", "component_observations
                     "measurements.csv", "citations.csv", "review.csv", "manifest.csv",
                     "four-table.json", "four-table.xlsx", "four-table.zip"]
 FOUR_TABLE_STAGE_FILES = ["four-table-extraction.json", "four-table-grading.json"]
+
+
+def failure_reason(result: dict) -> str:
+    """Why a run extracted nothing, in one line for the person who started it."""
+    if result.get("failures"):
+        return result["failures"][0]["message"]
+    return next((x for x in result.get("limitations", []) if "No model call was made" in x),
+                "No part of the report was processed.")
 
 
 async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringWebConfig,
@@ -808,8 +820,11 @@ async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringW
             raise ValueError("The saved PDF differs from the uploaded source")
         tables = method_a_one_shot.to_tables(result)
         public = extraction_workspace.upload_tables(tables, result, job["id"])
-        progress(stage="Preparing defect table and downloads", done=None, total=None)
-        method_a_exports.write_upload(directory, public)
+        # A preview or a failed run extracted nothing. Header-only tables would read as "no defects", so none are made.
+        extracted = result["status"] in {"complete", "partial"}
+        if extracted:
+            progress(stage="Preparing defect table and downloads", done=None, total=None)
+            method_a_exports.write_upload(directory, public)
         metrics = dict(result["metrics"], runtime_seconds=round(time.monotonic() - started, 3),
                        timing_scope="server processing through local validation and saved exports",
                        target_seconds=120, target_measured=False)
@@ -831,8 +846,11 @@ async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringW
         save_json(directory / "metrics.json", metrics)
         job.update(runtime_seconds=metrics["runtime_seconds"], needs_review=summary["needs_review"],
                    extraction_status=summary["extraction_status"], grading_status=summary["grading_status"],
-                   result_status="complete" if result["coverage"].get("complete") else "partial")
-        return ["result.json", "metrics.json", *FOUR_TABLE_FILES]
+                   result_status="failed" if result["status"] == "failed" else
+                   "complete" if result["coverage"].get("complete") else "partial")
+        if result["status"] == "failed":
+            job["failure_reason"] = failure_reason(result)
+        return ["result.json", "metrics.json", *(FOUR_TABLE_FILES if extracted else [])]
     finally:
         if close := getattr(client, "close", None):
             await close()
