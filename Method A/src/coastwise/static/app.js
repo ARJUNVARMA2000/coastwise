@@ -50,7 +50,8 @@ async function start(preview) {
   if(bulkUploads.length>1)return startBatch(preview);
   if (!uploadId || busy) return;
   error('');
-  if (!preview && !settings.has_server_key && !$('apiKey').value.trim()) {
+  const sponsored = settings.billing_mode === 'mira_pilot';
+  if (!preview && !sponsored && !settings.has_server_key && !$('apiKey').value.trim()) {
     if (settings.own_key_required) {
       document.querySelector('.settings-details').open = true; $('apiKey').focus();
       return error('Enter your own OpenRouter API key under “Connection and run settings”, then click “Extract and grade defects”. “Preview source” does not extract anything.');
@@ -61,7 +62,7 @@ async function start(preview) {
   }
   if (!preview && !$('model').value.trim()) return error('Select or enter an OpenRouter model ID.');
   const form = new FormData(); form.append('config',JSON.stringify(config())); form.append('preview',preview);
-  form.append('api_key',$('apiKey').value);
+  if (!sponsored) form.append('api_key',$('apiKey').value);
   processingStartedAt = Date.now();
   sessionStorage.setItem('coastwise-method-a-pending', JSON.stringify({uploadStartedAt, processingStartedAt, preview}));
   setBusy(true); clearResults(); $('emptyState').hidden = true; $('progressPanel').hidden = false;
@@ -218,7 +219,56 @@ $('workflow').onchange=()=>{updateWorkflow();updateBulkButton();};
 document.querySelectorAll('input[name=method]').forEach(el=>el.onchange=()=>{$('methodDescription').textContent=methodDescriptions[el.value];});
 document.querySelectorAll('[data-tab]').forEach(el=>el.onclick=()=>{activeTab=el.dataset.tab;renderTab();});
 $('search').oninput=renderTab; $('closeEvidence').onclick=closeSourceEvidence;
-(async()=>{try{settings=await api('/api/settings');$('provider').value=settings.default_provider;$('rubricText').textContent=settings.scoring_rubric;updateWorkflow(false);$('openLibrary').onclick=()=>location.assign('/extraction');if(settings.has_server_key)$('keyHint').textContent='A server API key is configured.';if(settings.private_only){$('incognitoUpload').checked=true;$('incognitoHint').textContent='This sign-in keeps every upload private: only this browser can see it, it is never added to saved reports, and its files are deleted one hour after processing finishes. Report text still goes to the model provider. ';$('keyHint').textContent='Runs from this sign-in are billed to your own OpenRouter key. It is used for this run only and never saved.';$('methodChoice').value='layout';$('methodChoice').dispatchEvent(new Event('change'));['provider','maxUsd','maxTokens','maxRequests','chunkChars'].forEach(id=>{const el=$(id);if(el){el.disabled=true;el.title='Fixed for this sign-in';}});$('maxUsd').value=String(settings.client_run_settings?.max_usd??5);$('maxTokens').value=String(settings.client_run_settings?.max_output_tokens??24000);const fixed=document.createElement('p');fixed.className='hint';fixed.textContent='This sign-in always runs Method B with fixed settings (largest output budget, $5 cost cap on your key). Only your API key and the PDF pages are yours to set.';$('keyHint').after(fixed);const change=document.createElement('a');change.href='/client-password';change.textContent='Change your password';$('incognitoHint').append(change);}if(settings.hosted){$('browserKey').hidden=!settings.own_key_required;$('workspaceLocation').textContent='Hosted workspace';$('dropzone').querySelector('span:last-of-type').textContent=`Drop a PDF here · up to ${settings.max_upload_mb} MB`;}await refreshModels();const params=new URLSearchParams(location.search),saved=params.get('run');if(saved)await openSavedRun(saved,params.get('tab'));else{setBusy(false);setWorkspaceView('new');}}catch(e){setWorkspaceView('new');error(e.message);}})();
+function configureMiraSession(sponsored) {
+  $('incognitoUpload').checked = true;
+  $('incognitoHint').textContent = 'Only this browser can open your uploads. Temporary files expire one hour after processing finishes. Report text goes to the model provider. ';
+  const change = document.createElement('a');
+  change.href = '/client-password';
+  change.textContent = 'Change your password';
+  $('incognitoHint').append(change);
+
+  $('miraPilotNotice').hidden = !sponsored;
+  $('browserKey').hidden = sponsored;
+  $('apiKey').disabled = sponsored;
+  $('keyHint').textContent = sponsored
+    ? 'Method B uses fixed settings. You can choose the PDF pages to extract.'
+    : 'Enter your own OpenRouter key for this run. Method B uses fixed settings with a $5 per-report cap. You can choose the PDF pages to extract.';
+  $('methodChoice').value = 'layout';
+  $('methodChoice').dispatchEvent(new Event('change'));
+  for (const id of ['provider', 'maxUsd', 'maxTokens', 'maxRequests', 'chunkChars']) {
+    $(id).disabled = true;
+    $(id).title = 'Fixed for this sign-in';
+  }
+  $('maxUsd').value = String(settings.client_run_settings.max_usd);
+  $('maxTokens').value = String(settings.client_run_settings.max_output_tokens);
+}
+
+(async () => {
+  try {
+    settings = await api('/api/settings');
+    $('provider').value = settings.default_provider;
+    $('rubricText').textContent = settings.scoring_rubric;
+    updateWorkflow(false);
+    $('openLibrary').onclick = () => location.assign('/extraction');
+    if (settings.has_server_key) $('keyHint').textContent = 'A server API key is configured.';
+    if (settings.private_only) configureMiraSession(settings.billing_mode === 'mira_pilot');
+    if (settings.hosted) {
+      $('browserKey').hidden = !settings.own_key_required;
+      $('workspaceLocation').textContent = 'Hosted workspace';
+      $('dropzone').querySelector('span:last-of-type').textContent = `Drop a PDF here · up to ${settings.max_upload_mb} MB`;
+    }
+    await refreshModels();
+    const params = new URLSearchParams(location.search);
+    if (params.get('run')) await openSavedRun(params.get('run'), params.get('tab'));
+    else {
+      setBusy(false);
+      setWorkspaceView('new');
+    }
+  } catch (e) {
+    setWorkspaceView('new');
+    error(e.message);
+  }
+})();
 
 let savedOpenSequence=0;
 async function openSavedRun(saved,tab=null){
