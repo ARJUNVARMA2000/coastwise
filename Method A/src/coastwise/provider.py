@@ -76,6 +76,8 @@ class OpenRouter:
         # Explicit temperature only when supported; unsupported parameters must not be ignored.
         self.temperature_supported = "temperature" in supported
         self.reasoning_supported = "reasoning" in supported or "reasoning_effort" in supported
+        if getattr(self, "reasoning_effort", None) == "high" and not self.reasoning_supported:
+            raise ModelError("The selected model cannot accept the required high reasoning setting.")
         if self.ledger is not None:
             await self.preflight_budget_endpoint()
         overrides = self.pricing.get("overrides", [])
