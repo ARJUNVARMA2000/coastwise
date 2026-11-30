@@ -62,7 +62,7 @@ FORM_POSTS = {"/login", "/client-setup", "/client-password", "/client-access/lin
 
 
 # Fixed run settings for client sessions. Method B also raises output, request and runtime limits itself
-# (method_b_layout.MAX_OUTPUT_TOKENS etc.); the cost cap applies to the client's own OpenRouter key.
+# (method_b_layout.MAX_OUTPUT_TOKENS etc.). Both client billing modes use the same cost cap.
 CLIENT_RUN_SETTINGS = {"workflow": "scoring", "extraction_mode": "method_a_one_shot", "reader": "layout",
                        "max_usd": 5.0, "max_output_tokens": 24000}
 
@@ -486,6 +486,8 @@ def public_job(job_id: str) -> dict:
 
 @app.get("/api/settings")
 def settings(request: Request):
+    private_only = auth.private_only(request)
+    sponsored = private_only and bool(mira_pilot_key())
     return {"default_prompt": DEFAULT_PROMPT, "contract": load_contract(os.getenv("COASTWISE_CONTRACT") or None),
             "scoring_prompt": default_scoring_prompt(), "defect_prompt": defects.default_prompt(),
             "scoring_rubric": (ASSETS / "rubric.txt").read_text(),
@@ -494,15 +496,20 @@ def settings(request: Request):
                                  "extraction_mode": "method_a_one_shot"},
             "full_schema_defaults": {"chunk_chars": 1000000, "max_output_tokens": 32000,
                                      "max_usd": 0.5, "max_requests": 2},
-            "has_server_key": bool(server_key()) and not auth.private_only(request),
-            "own_key_required": auth.private_only(request),
+            "has_server_key": not private_only and bool(server_key()),
+            "billing_mode": "mira_pilot" if sponsored else "client" if private_only else "workspace",
+            "own_key_required": private_only and not sponsored,
             "default_model": "deepseek/deepseek-v4.1-flash-1017",
             "default_provider": os.getenv("OPENROUTER_PROVIDER", ""),
             "hosted": auth.hosted() or bool(cloud_store()),
             "incognito_available": not bool(cloud_store()),
-            "private_only": auth.private_only(request),
-            "client_run_settings": CLIENT_RUN_SETTINGS if auth.private_only(request) else None,
+            "private_only": private_only,
+            "client_run_settings": CLIENT_RUN_SETTINGS if private_only else None,
             "max_upload_mb": upload_limit_mb(), "bulk_available": False}
+
+
+def mira_pilot_key() -> str:
+    return os.getenv("MIRA_PILOT_OPENROUTER_API_KEY", "").strip()
 
 
 def parse_run_config(options: dict):
@@ -615,14 +622,12 @@ async def start_run(job_id: str, request: Request, config: str = Form(...), api_
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(400, str(exc)) from exc
     if auth.private_only(request):
-        # Client (Mira) runs are billed to the client's own OpenRouter key, never the team's server key.
-        # The key is used in memory for this run only: client runs are incognito and filesystem-hosted, so it
-        # is never written to the queue or to run files.
+        # Both client password mechanisms authenticate the same Mira role. Its keys stay in memory.
         if store:
             raise HTTPException(400, "Client runs require filesystem hosting")
         if job_id not in PRIVATE.entries:
             raise HTTPException(403, "This sign-in can only run its own private uploads")
-        key = api_key.strip()
+        key = "" if preview else mira_pilot_key() or api_key.strip()
         if not preview and not key:
             raise HTTPException(400, "Enter your own OpenRouter API key under Connection and run settings")
     else:
@@ -758,8 +763,12 @@ def execute_run(directory: Path, job: dict, run_config: RunConfig | ScoringWebCo
             terminal = job.pop("result_status", "complete")
             if terminal != "complete" and not preview:
                 final_stage = f"{label} partial results — review coverage limitations"
+            if terminal == "failed" and not preview:
+                final_stage = ("Extraction failed: nothing was extracted. This does not mean the report has no "
+                               f"defects. Reason: {job.get('failure_reason', 'unknown')}")[:400]
             job.update(status="complete" if preview else terminal,
-                       stage="Preview ready" if preview else final_stage, artifacts_ready_at=time.time())
+                       stage="Preview only: nothing was extracted" if preview else final_stage,
+                       artifacts_ready_at=time.time())
         except (RuntimeError, ValueError, TypeError, OSError, KeyError) as exc:
             job.update(status="failed", stage=str(exc)[:400])
             # Exception text contains no request headers or credentials.
@@ -780,6 +789,14 @@ FOUR_TABLE_FILES = ["structures.csv", "inspections.csv", "component_observations
                     "measurements.csv", "citations.csv", "review.csv", "manifest.csv",
                     "four-table.json", "four-table.xlsx", "four-table.zip"]
 FOUR_TABLE_STAGE_FILES = ["four-table-extraction.json", "four-table-grading.json"]
+
+
+def failure_reason(result: dict) -> str:
+    """Why a run extracted nothing, in one line for the person who started it."""
+    if result.get("failures"):
+        return result["failures"][0]["message"]
+    return next((x for x in result.get("limitations", []) if "No model call was made" in x),
+                "No part of the report was processed.")
 
 
 async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringWebConfig,
@@ -808,8 +825,11 @@ async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringW
             raise ValueError("The saved PDF differs from the uploaded source")
         tables = method_a_one_shot.to_tables(result)
         public = extraction_workspace.upload_tables(tables, result, job["id"])
-        progress(stage="Preparing defect table and downloads", done=None, total=None)
-        method_a_exports.write_upload(directory, public)
+        # A preview or a failed run extracted nothing. Header-only tables would read as "no defects", so none are made.
+        extracted = result["status"] in {"complete", "partial"}
+        if extracted:
+            progress(stage="Preparing defect table and downloads", done=None, total=None)
+            method_a_exports.write_upload(directory, public)
         metrics = dict(result["metrics"], runtime_seconds=round(time.monotonic() - started, 3),
                        timing_scope="server processing through local validation and saved exports",
                        target_seconds=120, target_measured=False)
@@ -831,8 +851,11 @@ async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringW
         save_json(directory / "metrics.json", metrics)
         job.update(runtime_seconds=metrics["runtime_seconds"], needs_review=summary["needs_review"],
                    extraction_status=summary["extraction_status"], grading_status=summary["grading_status"],
-                   result_status="complete" if result["coverage"].get("complete") else "partial")
-        return ["result.json", "metrics.json", *FOUR_TABLE_FILES]
+                   result_status="failed" if result["status"] == "failed" else
+                   "complete" if result["coverage"].get("complete") else "partial")
+        if result["status"] == "failed":
+            job["failure_reason"] = failure_reason(result)
+        return ["result.json", "metrics.json", *(FOUR_TABLE_FILES if extracted else [])]
     finally:
         if close := getattr(client, "close", None):
             await close()

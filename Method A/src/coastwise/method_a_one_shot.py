@@ -549,6 +549,8 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
         if client:
             if getattr(client, "max_attempts", 1) != 1:
                 raise ValueError("Method A requires provider max_attempts=1")
+            if check_key := getattr(client, "check_key", None):
+                await asyncio.wait_for(check_key(), timeout=max(0.001, deadline - time.monotonic()))
             await asyncio.wait_for(client.preflight(), timeout=max(0.001, deadline - time.monotonic()))
             save_json(output / "pricing.json", getattr(client, "pricing", None))
             await asyncio.gather(*(extract(chunk) for chunk in chunks))
@@ -612,7 +614,7 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
     save_json(output / "raw_responses.json", getattr(client, "responses", []) if client else [])
     save_json(output / "metrics.json", metrics)
     save_json(output / "result.json", result)
-    progress(stage="Method A findings and local grading checks saved", done=len(entries), total=len(chunks))
+    progress(stage=f"Method {provenance['method']} findings and local grading checks saved", done=len(entries), total=len(chunks))
     return result
 
 

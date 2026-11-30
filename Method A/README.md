@@ -1,5 +1,7 @@
 # Coastwise · Method A
 
+Two PDF readers share this app and its output tables: Method A (native text, used by the saved library) and Method B (layout-aware, incognito uploads; client sign-ins always use it). Each run's `manifest.csv` names its method. The value `method-a-one-shot-1` names the shared table format. A preview or a run that extracts nothing produces no result tables.
+
 Extract concise, source-linked findings from native-text PDF inspection reports.
 
 **PDF native text → bounded chunks → one extraction-and-grade call per chunk → local validation → defect tables, PDF evidence and exports.**
@@ -39,7 +41,9 @@ Incognito uses temporary server files outside the persistent report directory. *
 
 **Client-chosen password.** Instead of the variable, the client can choose their own password. Signed in with the team password, open `/client-access` and create a one-time setup link (valid 7 days; a new link voids any unused one) and send it to the client only. The client opens it, chooses a password of at least 12 characters, and is signed in with the same private-only rules. Only a salted scrypt hash is stored, in `client-access/client-access.json` next to the runs directory (`/data/client-access/` on Railway, created and handed to the app user by the container entrypoint; override with `COASTWISE_CLIENT_ACCESS_FILE`). The client can change it at `/client-password`. Using a new link replaces the client password and ends earlier client sessions, so a reset is never silent. Link creation and password changes are logged without the token or password.
 
-**Client runs use the client's own OpenRouter key.** A client session never uses the team's server key: the client enters their own OpenRouter API key under *Connection and run settings* for each run, so client runs are billed to the client. The key is used in memory for that run only and is never written to run files, the queue or the browser's storage. Without a key, a client run is refused rather than falling back to the server key. Team runs are unchanged.
+**Mira pilot billing.** Set `MIRA_PILOT_OPENROUTER_API_KEY` on the Railway production service to sponsor extractions for the Mira sign-in. Use a dedicated OpenRouter inference key with a $25 total limit and no reset. Both Mira password mechanisms use this key on the server. Method B keeps its $5 per-report cap, and source previews are free. A rejected or exhausted key surfaces a run failure or a coverage warning for a partially processed report. Team billing is separate.
+
+To end the Mira pilot, disable its dedicated key in OpenRouter and remove the Railway variable. Allow time for users to download temporary results before a restart. After restart, Mira can enter a personal OpenRouter key under *Connection and run settings* for each extraction.
 
 Report text is still sent to the configured model provider. Incognito does not promise zero-retention inference. This option supports the current single-process filesystem Railway deployment; cloud object-storage/queue hosting rejects private uploads rather than saving them. Multiple application processes do not share private session state.
 

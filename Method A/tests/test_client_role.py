@@ -1,6 +1,7 @@
 """A client (Mira) sign-in can only make private uploads; the team sign-in keeps its choice."""
 import json
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from test_incognito import private_app, snapshot, start, upload, wait  # noqa: F401  (fixture re-export)
@@ -94,6 +95,80 @@ def test_client_runs_use_own_key_never_the_server_key(signed, monkeypatch):
     # The team sign-in still uses the server key and needs none from the browser.
     team = login(TEAM)
     assert team.get("/api/settings").json()["own_key_required"] is False
+
+
+@pytest.mark.parametrize("outcome", ["success", "zero_findings", "rejected", "exhausted", "partial"])
+def test_mira_pilot_private_run(signed, monkeypatch, caplog, outcome):
+    from test_method_a_one_shot_web import MODEL, make_report, payload
+
+    from coastwise import method_a_one_shot
+    from coastwise.provider import OpenRouter
+
+    login, manager, durable, pdf = signed
+    pilot_key = "test-mira-pilot-secret"
+    monkeypatch.setenv("MIRA_PILOT_OPENROUTER_API_KEY", pilot_key)
+    team = login(TEAM)
+    assert team.get("/api/settings").json()["billing_mode"] == "workspace"
+    client = login(CLIENT)
+    settings = client.get("/api/settings")
+    assert settings.json()["billing_mode"] == "mira_pilot"
+    assert not settings.json()["own_key_required"] and pilot_key not in settings.text
+    paths = []
+
+    def provider(request):
+        path = request.url.path.rsplit("/", 1)[-1]
+        paths.append(path)
+        if path == "models":
+            return httpx.Response(200, json={"data": [{"id": MODEL, "supported_parameters": ["response_format"],
+                                                      "pricing": {"prompt": "0.000001", "completion": "0.000002"}}]})
+        assert request.headers["Authorization"] == f"Bearer {pilot_key}"
+        if path == "key":
+            return httpx.Response(401 if outcome == "rejected" else 200,
+                                  json={"data": {"limit_remaining": 0 if outcome == "exhausted" else 25}})
+        assert path == "completions"
+        if outcome == "partial" and paths.count("completions") > 1:
+            return httpx.Response(402)
+        answer = payload()
+        if outcome == "zero_findings":
+            answer["defects"] = []
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}],
+                                        "usage": {"cost": 0.001}})
+
+    def make_client(config, key):
+        assert key == pilot_key and config.max_usd == 5 and config.reader == "layout"
+        return OpenRouter(key, config.model, max_usd=config.max_usd, max_attempts=1,
+                          transport=httpx.MockTransport(provider))
+
+    monkeypatch.setattr(method_a_one_shot, "make_client", make_client)
+    if outcome == "partial":
+        pdf = make_report(pdf.with_name("long.pdf"), long=True)
+        monkeypatch.setitem(web.CLIENT_RUN_SETTINGS, "chunk_chars", 2000)
+    identity = upload(client, pdf)
+    preview = start(client, identity, preview=True)
+    assert wait(client, preview)["preview_only"] and paths == []
+    assert client.get(f"/api/runs/{preview}/download/four-table.zip").status_code == 404
+    run = start_with_key(client, identity, key="ignored-browser-key" if outcome == "rejected" else "")
+    job = wait(client, run)
+    assert pilot_key not in json.dumps(job)
+    result = client.get(f"/api/runs/{run}/result")
+    assert pilot_key not in result.text
+    archive = client.get(f"/api/runs/{run}/download/four-table.zip")
+    if outcome in {"rejected", "exhausted"}:
+        assert paths == ["key"] and job["status"] == "failed" and archive.status_code == 404
+        assert "key owner" in job["stage"]
+    else:
+        assert job["status"] == ("partial" if outcome == "partial" else "complete"), job
+        assert archive.status_code == 200 and result.json()["method"] == "B"
+        assert result.json()["metrics"]["chunks_valid"] >= 1
+        if outcome == "zero_findings":
+            assert result.json()["four_table"]["defects"] == 0
+    files = [p for root in (manager.base, durable) for p in root.rglob("*") if p.is_file()]
+    assert all(pilot_key.encode() not in p.read_bytes() for p in files)
+    assert pilot_key not in caplog.text
+    stranger = login(CLIENT)
+    assert stranger.get(f"/api/runs/{run}/result").status_code == 404
+    monkeypatch.delenv("MIRA_PILOT_OPENROUTER_API_KEY")
+    assert stranger.get("/api/settings").json()["own_key_required"]
 
 
 def test_client_cannot_run_or_update_a_shared_upload(signed):

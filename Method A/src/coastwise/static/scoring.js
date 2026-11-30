@@ -66,12 +66,13 @@ function metricCost(value) { return value==null?'Unavailable':`$${Number(value).
 function renderFourTableResult(job) {
   const r=currentResult,t=r.four_table||{},m=r.metrics||{},preview=r.preview_only;
   setWorkspaceView('assessment');$('reportRail').hidden=true;$('reportMetadata').hidden=true;$('results').hidden=false;$('workspaceTitle').textContent=job.filename||r.source_filename||'Report';
-  $('contractBadge').textContent=['method_a_one_shot','four_table_v2'].includes(r.extraction_mode)?'Method A defect grading':'Saved extraction';
+  $('contractBadge').textContent=['method_a_one_shot','four_table_v2'].includes(r.extraction_mode)?`Method ${r.method==='B'?'B':'A'} defect grading`:'Saved extraction';
   const selected=r.coverage?.selected_pdf_pages||[], failed=r.coverage?.failed_pages||[];
   const grading={complete:'Defect assessment complete.', partial:'Some defects could not be graded.',
     failed:'Grading failed. The extracted defects are ready to review.', legacy_ungraded:'Legacy extraction · ungraded.'}[r.grading_status]||'';
   $('resultBanner').className='result-banner'+(r.needs_review?' warning':'');$('resultBanner').hidden=false;
-  $('resultBanner').textContent=preview?'Source preview · no model call or cost.':[
+  if(preview)$('resultBanner').className='result-banner warning';
+  $('resultBanner').textContent=preview?'PREVIEW ONLY: nothing was extracted and there are no result files. This says nothing about defects in the report. To get results, upload the PDF if needed and click “Extract and grade defects”.':[
     selected.length?`Selected findings pages ${selected.join(', ')} of ${r.coverage.pdf_pages}.`:'',
     r.extraction_status==='partial'?`Partial extraction.${failed.length?' Failed pages '+failed.join(', ')+'.':''}`:'',
     grading,
@@ -89,6 +90,7 @@ function renderFourTableResult(job) {
   $('downloadJson').href=path+'four-table.json';
   $('downloadJson').textContent='Four tables and evidence · JSON ↗';
   $('downloadTable').href=path+'defects.csv';
+  $('downloadZip').hidden=preview;$('downloadJson').hidden=preview;
   $('runId').textContent=`RUN ${runId.slice(0,8)} · ${r.schema_version}`;
   setResultTabs([]);
   document.querySelector('.table-actions').hidden=true;
@@ -97,6 +99,7 @@ function renderFourTableResult(job) {
   $('tableContent').innerHTML=preview?`<section class="cw-source-preview"><h2>PDF page ${previewPage} of ${r.coverage?.pdf_pages??'—'}</h2><img src="/api/runs/${encodeURIComponent(runId)}/page/${previewPage}" alt="Source PDF page ${previewPage}"></section>`:'';
 }
 function renderScoringResult(job) {
+  $('downloadZip').hidden=false;$('downloadJson').hidden=false;
   if(fourTableMode(currentResult.extraction_mode))return renderFourTableResult(job);
   if(currentResult.extraction_mode==='defect_v1')return renderDefectResult(job);
   $('downloadJson').textContent='Full evidence & run settings · JSON ↗';

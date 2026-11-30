@@ -33,6 +33,20 @@ CSV, JSON and Excel contain the same records. List/object CSV cells use JSON. Na
 matching establishes text presence, not completeness or semantic ownership. Larger/dense reports
 may take longer than the unmeasured approximately two-minute target for 20–50-page text reports.
 """
+ONE_SHOT_B_README = """# Method B defect extraction
+
+Layout-aware PDF text → bounded chunks → one extraction-and-grade request per chunk → local checks.
+Tables are rebuilt by cell position and read row by row with their headers; pages without a text
+layer are OCR'd (tesseract); X marks on pile rating forms are read from positions. A chunk that runs
+out of output is split, and table rows that no finding cites are checked once more. Photographs,
+drawings and handwriting are not interpreted, and low-confidence OCR pages are skipped. See
+manifest.csv and review.csv for coverage and limitations. Missing findings and uncertain grades
+never imply sound condition.
+
+Method B shares its table format with Method A. The version value method-a-one-shot-1 in these
+files names that shared format; the method column in manifest.csv names the method that ran.
+
+""" + ONE_SHOT_README.split("\n\n", 3)[3]
 METADATA_COLUMNS = ["origin", "dataset_version", "run_id"]
 EXTRA_COLUMNS = {
     "inspections": ["grading_status", "grading_version"],
@@ -101,7 +115,8 @@ def archive(files: dict[str, str | bytes]) -> bytes:
 def write_upload(folder: Path, tables: dict) -> None:
     artifacts = files(tables)
     version = tables["manifest"][0]["schema_version"]
-    artifacts["README.md"] = (ONE_SHOT_README if version == "method-a-one-shot-1"
+    one_shot = ONE_SHOT_B_README if tables["manifest"][0].get("method") == "B" else ONE_SHOT_README
+    artifacts["README.md"] = (one_shot if version == "method-a-one-shot-1"
                               else ft.README.format(version=version))
     for name, data in artifacts.items():
         temporary = folder / f"{name}.tmp"

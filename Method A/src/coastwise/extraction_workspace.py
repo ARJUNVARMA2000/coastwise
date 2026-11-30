@@ -270,8 +270,9 @@ def citation_by_id(root: Path, rows: list[dict], sha: str, number: int, identity
 
 def download(tables: dict, *, include_scoring: bool = False) -> bytes:
     files = method_a_exports.files(tables)
+    methods = sorted({r.get("method") or "A" for r in tables["manifest"]}) or ["A"]
     files["README.md"] = (
-        "# Coastwise Method A inspection data\n\n"
+        f"# Coastwise Method {' and '.join(methods)} inspection data\n\n"
         "See manifest.csv for source identity, extraction contract, selected PDF pages and coverage. "
         "Defect and assessment fields are linked to measurements and citations by their IDs. "
         "The report rating retains its original scope and scale. The project damage grades use "

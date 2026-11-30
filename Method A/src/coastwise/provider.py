@@ -49,6 +49,15 @@ class OpenRouter:
         resp.raise_for_status()
         return resp.json()["data"]
 
+    async def check_key(self):
+        """The model catalog is public, so it cannot catch a bad key. Ask about the key itself before any
+        report text is sent. Only a clear rejection stops the run."""
+        checked = await self.http.get("key", headers={"Authorization": f"Bearer {self.api_key}"})
+        if checked.status_code == 401:
+            raise ModelError("OpenRouter rejected the API key (HTTP 401). Ask the key owner to check it.")
+        if checked.status_code == 402 or (checked.is_success and checked.json()["data"].get("limit_remaining") == 0):
+            raise ModelError("OpenRouter credits are exhausted. Contact the key owner before starting another extraction.")
+
     async def preflight(self, tools: bool = False):
         if not self.api_key:
             raise ModelError("Add an OpenRouter API key or configure OPENROUTER_API_KEY on the server.")
@@ -156,6 +165,8 @@ class OpenRouter:
                     self.tokens -= allowance
                     entry["reserved_usd"] = 0.0
                     raise RateLimited("OpenRouter returned HTTP 429. The request was rate limited and not processed.")
+                if resp.status_code == 402:
+                    raise ModelError("OpenRouter reported insufficient credits (HTTP 402). Contact the key owner.")
                 if resp.is_error:
                     raise ModelError(f"OpenRouter returned HTTP {resp.status_code}. Check model/provider, credits, and key.")
                 data = resp.json()
