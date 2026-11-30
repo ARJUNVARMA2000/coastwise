@@ -504,12 +504,19 @@ def settings(request: Request):
             "hosted": auth.hosted() or bool(cloud_store()),
             "incognito_available": not bool(cloud_store()),
             "private_only": private_only,
-            "client_run_settings": CLIENT_RUN_SETTINGS if private_only else None,
+            "client_run_settings": client_run_settings(sponsored) if private_only else None,
             "max_upload_mb": upload_limit_mb(), "bulk_available": False}
 
 
 def mira_pilot_key() -> str:
     return os.getenv("MIRA_PILOT_OPENROUTER_API_KEY", "").strip()
+
+
+def client_run_settings(sponsored: bool) -> dict:
+    if sponsored:
+        return {**CLIENT_RUN_SETTINGS, "reasoning_effort": "high",
+                "max_output_tokens": method_a_one_shot.HIGH_REASONING_OUTPUT_TOKENS}
+    return CLIENT_RUN_SETTINGS
 
 
 def parse_run_config(options: dict):
@@ -607,6 +614,8 @@ async def start_run(job_id: str, request: Request, config: str = Form(...), api_
                     preview: bool = Form(False)):
     upload_directory = job_path(job_id)
     store = cloud_store()
+    private_only = auth.private_only(request)
+    pilot_key = mira_pilot_key() if private_only else ""
     try:
         options = json.loads(config)
         if not isinstance(options, dict) or not isinstance(options.get("pages", ""), str):
@@ -614,20 +623,22 @@ async def start_run(job_id: str, request: Request, config: str = Form(...), api_
         upload_info = (store.get_json(job_id, "upload.json") if store else
                        json.loads((upload_directory / "upload.json").read_text()))
         options["pages"] = parse_pages(options.get("pages", ""), upload_info["pages"])
-        if auth.private_only(request):
+        if private_only:
             # Client (Mira) runs: Method B with the server's fixed settings; only the page range is the client's.
-            options = {**CLIENT_RUN_SETTINGS, "pages": options["pages"]}
+            options = {**client_run_settings(bool(pilot_key)), "pages": options["pages"]}
+        elif options.get("reasoning_effort", "none") != "none":
+            raise ValueError("Reasoning effort is fixed for this sign-in")
         run_config = parse_run_config(options)
         contract = None if isinstance(run_config, ScoringWebConfig) else load_contract(os.getenv("COASTWISE_CONTRACT") or None)
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(400, str(exc)) from exc
-    if auth.private_only(request):
+    if private_only:
         # Both client password mechanisms authenticate the same Mira role. Its keys stay in memory.
         if store:
             raise HTTPException(400, "Client runs require filesystem hosting")
         if job_id not in PRIVATE.entries:
             raise HTTPException(403, "This sign-in can only run its own private uploads")
-        key = "" if preview else mira_pilot_key() or api_key.strip()
+        key = "" if preview else pilot_key or api_key.strip()
         if not preview and not key:
             raise HTTPException(400, "Enter your own OpenRouter API key under Connection and run settings")
     else:
@@ -808,7 +819,8 @@ async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringW
         context_chars=run_config.context_chars, concurrency=run_config.concurrency,
         max_output_tokens=(max(run_config.max_output_tokens, method_b_layout.MAX_OUTPUT_TOKENS)
                            if run_config.reader == "layout" else run_config.max_output_tokens),
-        max_usd=run_config.max_usd, max_requests=run_config.max_requests, reader=run_config.reader)
+        max_usd=run_config.max_usd, max_requests=run_config.max_requests, reader=run_config.reader,
+        reasoning_effort=run_config.reasoning_effort)
     client = None if preview else method_a_one_shot.make_client(config, key)
     runtime = (max(run_config.max_runtime_seconds, method_b_layout.MAX_RUNTIME_SECONDS)
                if run_config.reader == "layout" else run_config.max_runtime_seconds)

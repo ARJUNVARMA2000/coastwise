@@ -231,7 +231,7 @@ function configureMiraSession(sponsored) {
   $('browserKey').hidden = sponsored;
   $('apiKey').disabled = sponsored;
   $('keyHint').textContent = sponsored
-    ? 'Method B uses fixed settings. You can choose the PDF pages to extract.'
+    ? 'Method B uses high reasoning. You can choose the PDF pages to extract.'
     : 'Enter your own OpenRouter key for this run. Method B uses fixed settings with a $5 per-report cap. You can choose the PDF pages to extract.';
   $('methodChoice').value = 'layout';
   $('methodChoice').dispatchEvent(new Event('change'));

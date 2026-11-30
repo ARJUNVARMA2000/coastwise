@@ -1,5 +1,6 @@
 """A client (Mira) sign-in can only make private uploads; the team sign-in keeps its choice."""
 import json
+from functools import partial
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ from test_incognito import private_app, snapshot, start, upload, wait  # noqa: F
 from test_scoring_web import HEADERS
 
 from coastwise import auth, web
+from coastwise.method_a_one_shot import make_client as make_one_shot_client
 
 TEAM, CLIENT = "team-password-for-tests", "client-password-for-tests"
 
@@ -97,7 +99,7 @@ def test_client_runs_use_own_key_never_the_server_key(signed, monkeypatch):
     assert team.get("/api/settings").json()["own_key_required"] is False
 
 
-@pytest.mark.parametrize("outcome", ["success", "zero_findings", "rejected", "exhausted", "partial"])
+@pytest.mark.parametrize("outcome", ["success", "zero_findings", "rejected", "exhausted", "partial", "no_reasoning"])
 def test_mira_pilot_private_run(signed, monkeypatch, caplog, outcome):
     from test_method_a_one_shot_web import MODEL, make_report, payload
 
@@ -112,6 +114,8 @@ def test_mira_pilot_private_run(signed, monkeypatch, caplog, outcome):
     client = login(CLIENT)
     settings = client.get("/api/settings")
     assert settings.json()["billing_mode"] == "mira_pilot"
+    assert settings.json()["client_run_settings"]["reasoning_effort"] == "high"
+    assert settings.json()["client_run_settings"]["max_output_tokens"] == 48000
     assert not settings.json()["own_key_required"] and pilot_key not in settings.text
     paths = []
 
@@ -119,13 +123,17 @@ def test_mira_pilot_private_run(signed, monkeypatch, caplog, outcome):
         path = request.url.path.rsplit("/", 1)[-1]
         paths.append(path)
         if path == "models":
-            return httpx.Response(200, json={"data": [{"id": MODEL, "supported_parameters": ["response_format"],
+            supported = ["response_format"] if outcome == "no_reasoning" else ["response_format", "reasoning"]
+            return httpx.Response(200, json={"data": [{"id": MODEL, "supported_parameters": supported,
                                                       "pricing": {"prompt": "0.000001", "completion": "0.000002"}}]})
         assert request.headers["Authorization"] == f"Bearer {pilot_key}"
         if path == "key":
             return httpx.Response(401 if outcome == "rejected" else 200,
                                   json={"data": {"limit_remaining": 0 if outcome == "exhausted" else 25}})
         assert path == "completions"
+        body = json.loads(request.content)
+        assert body["reasoning"] == {"effort": "high"} and body["max_tokens"] == 48000
+        assert body["provider"]["require_parameters"] is True
         if outcome == "partial" and paths.count("completions") > 1:
             return httpx.Response(402)
         answer = payload()
@@ -134,12 +142,8 @@ def test_mira_pilot_private_run(signed, monkeypatch, caplog, outcome):
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}],
                                         "usage": {"cost": 0.001}})
 
-    def make_client(config, key):
-        assert key == pilot_key and config.max_usd == 5 and config.reader == "layout"
-        return OpenRouter(key, config.model, max_usd=config.max_usd, max_attempts=1,
-                          transport=httpx.MockTransport(provider))
-
-    monkeypatch.setattr(method_a_one_shot, "make_client", make_client)
+    monkeypatch.setattr(method_a_one_shot, "make_client", make_one_shot_client)
+    monkeypatch.setattr(method_a_one_shot, "OpenRouter", partial(OpenRouter, transport=httpx.MockTransport(provider)))
     if outcome == "partial":
         pdf = make_report(pdf.with_name("long.pdf"), long=True)
         monkeypatch.setitem(web.CLIENT_RUN_SETTINGS, "chunk_chars", 2000)
@@ -152,10 +156,15 @@ def test_mira_pilot_private_run(signed, monkeypatch, caplog, outcome):
     assert pilot_key not in json.dumps(job)
     result = client.get(f"/api/runs/{run}/result")
     assert pilot_key not in result.text
+    config = result.json()["config"]
+    assert config["max_usd"] == 5 and config["reader"] == "layout" and config["reasoning_effort"] == "high"
     archive = client.get(f"/api/runs/{run}/download/four-table.zip")
     if outcome in {"rejected", "exhausted"}:
         assert paths == ["key"] and job["status"] == "failed" and archive.status_code == 404
         assert "key owner" in job["stage"]
+    elif outcome == "no_reasoning":
+        assert paths == ["key", "models"] and job["status"] == "failed"
+        assert "required high reasoning" in job["stage"] and archive.status_code == 404
     else:
         assert job["status"] == ("partial" if outcome == "partial" else "complete"), job
         assert archive.status_code == 200 and result.json()["method"] == "B"
@@ -320,14 +329,14 @@ def test_client_runs_are_locked_to_method_b_with_fixed_settings(signed, monkeypa
     # The request asks for Method A with tiny limits; the server ignores everything but the page range and key.
     response = client.post(f"/api/runs/{identity}", headers=HEADERS, data={"api_key": MIRA_KEY, "config": json.dumps(
         {"workflow": "scoring", "reader": "native", "max_output_tokens": 500, "max_usd": 0.01, "chunk_chars": 2000,
-         "pages": "1"})})
+         "reasoning_effort": "high", "pages": "1"})})
     assert response.status_code == 200, response.text
     run = response.json()["id"]
     job = wait(client, run)
     assert job["method"] == "B" and job["status"] in {"complete", "partial"}
     config = seen[-1]
     assert config.reader == "layout" and config.max_output_tokens == 24000 and config.max_usd == 5.0
-    assert config.chunk_chars == 24000
+    assert config.chunk_chars == 24000 and config.reasoning_effort == "none"
     # The team sign-in keeps its own choices.
     team = login(TEAM)
     assert team.get("/api/settings").json()["client_run_settings"] is None

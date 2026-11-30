@@ -26,6 +26,7 @@ class ScoringWebConfig(BaselineConfig):
     context_chars: int = 1500
     concurrency: int = 4
     reader: str = "native"  # "layout" runs Method B through the same one-shot pipeline
+    reasoning_effort: str = "none"
 
     def __post_init__(self):
         super().__post_init__()

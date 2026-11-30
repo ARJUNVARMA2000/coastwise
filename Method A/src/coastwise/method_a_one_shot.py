@@ -26,6 +26,7 @@ from .defects import array, enum, obj
 from .provider import ModelError, OpenRouter, parse_completion
 
 VERSION = "method-a-one-shot-1"
+HIGH_REASONING_OUTPUT_TOKENS = 48000
 LABELS = {1: "Minor", 2: "Moderate", 3: "Advanced", 4: "Severe"}
 TEXT = {"type": "string"}
 REFS = array(TEXT)
@@ -58,6 +59,7 @@ class OneShotConfig:
     max_usd: float = 2.0
     max_requests: int = 100
     reader: str = "native"  # "native" = Method A; "layout" = Method B (tables by position, OCR, form marks)
+    reasoning_effort: str = "none"
 
     def __post_init__(self):
         if self.reader not in {"native", "layout"}:
@@ -68,15 +70,18 @@ class OneShotConfig:
             raise ValueError("Invalid Method A chunk/context limits")
         if not 1 <= self.concurrency <= 4 or not 1 <= self.max_requests <= 100:
             raise ValueError("Method A permits 1–4 concurrent calls and 1–100 requests")
-        if not 256 <= self.max_output_tokens <= 24000 or not 0 < self.max_usd <= 100:
+        if self.reasoning_effort not in {"none", "high"}:
+            raise ValueError("Unsupported extraction reasoning effort")
+        output_limit = HIGH_REASONING_OUTPUT_TOKENS if self.reasoning_effort == "high" else 24000
+        if not 256 <= self.max_output_tokens <= output_limit or not 0 < self.max_usd <= 100:
             raise ValueError("Invalid Method A output/cost budget")
 
 
 def make_client(config: OneShotConfig, key: str | None = None) -> OpenRouter:
     client = OpenRouter(key or server_key(), config.model, config.provider, config.max_usd,
                         config.max_output_tokens, max_total_tokens=10_000_000, max_attempts=1,
-                        timeout_seconds=180, capture_responses=True)
-    client.reasoning_effort = "none"
+                        timeout_seconds=600 if config.reasoning_effort == "high" else 180, capture_responses=True)
+    client.reasoning_effort = config.reasoning_effort
     return client
 
 
