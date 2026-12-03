@@ -16,6 +16,7 @@ TEAM, CLIENT = "team-password-for-tests", "client-password-for-tests"
 
 @pytest.fixture
 def signed(private_app, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("MIRA_PILOT_OPENROUTER_API_KEY", raising=False)
     monkeypatch.setenv("COASTWISE_AUTH_REQUIRED", "1")
     monkeypatch.setenv("COASTWISE_ACCESS_PASSWORD", TEAM)
     monkeypatch.setenv("COASTWISE_CLIENT_PASSWORD", CLIENT)
@@ -99,7 +100,8 @@ def test_client_runs_use_own_key_never_the_server_key(signed, monkeypatch):
     assert team.get("/api/settings").json()["own_key_required"] is False
 
 
-@pytest.mark.parametrize("outcome", ["success", "zero_findings", "rejected", "exhausted", "partial", "no_reasoning"])
+@pytest.mark.parametrize("outcome", ["success", "zero_findings", "rejected", "exhausted", "partial",
+                                     "incomplete_page", "no_reasoning"])
 def test_mira_pilot_private_run(signed, monkeypatch, caplog, outcome):
     from test_method_a_one_shot_web import MODEL, make_report, payload
 
@@ -134,7 +136,7 @@ def test_mira_pilot_private_run(signed, monkeypatch, caplog, outcome):
         body = json.loads(request.content)
         assert body["reasoning"] == {"effort": "high"} and body["max_tokens"] == 48000
         assert body["provider"]["require_parameters"] is True
-        if outcome == "partial" and paths.count("completions") > 1:
+        if outcome in {"partial", "incomplete_page"} and paths.count("completions") > 1:
             return httpx.Response(402)
         answer = payload()
         if outcome == "zero_findings":
@@ -144,9 +146,9 @@ def test_mira_pilot_private_run(signed, monkeypatch, caplog, outcome):
 
     monkeypatch.setattr(method_a_one_shot, "make_client", make_one_shot_client)
     monkeypatch.setattr(method_a_one_shot, "OpenRouter", partial(OpenRouter, transport=httpx.MockTransport(provider)))
-    if outcome == "partial":
+    if outcome in {"partial", "incomplete_page"}:
         pdf = make_report(pdf.with_name("long.pdf"), long=True)
-        monkeypatch.setitem(web.CLIENT_RUN_SETTINGS, "chunk_chars", 2000)
+        monkeypatch.setitem(web.CLIENT_RUN_SETTINGS, "chunk_chars", 3000 if outcome == "partial" else 2000)
     identity = upload(client, pdf)
     preview = start(client, identity, preview=True)
     assert wait(client, preview)["preview_only"] and paths == []
@@ -161,10 +163,13 @@ def test_mira_pilot_private_run(signed, monkeypatch, caplog, outcome):
     archive = client.get(f"/api/runs/{run}/download/four-table.zip")
     if outcome in {"rejected", "exhausted"}:
         assert paths == ["key"] and job["status"] == "failed" and archive.status_code == 404
-        assert "key owner" in job["stage"]
+        assert "key owner" in job["failure_reason"]
+    elif outcome == "incomplete_page":
+        assert result.json()["coverage"]["partially_processed_pages"] == [1]
+        assert job["stage"] == "No pages were extracted" and job["status"] == "failed" and archive.status_code == 404
     elif outcome == "no_reasoning":
         assert paths == ["key", "models"] and job["status"] == "failed"
-        assert "required high reasoning" in job["stage"] and archive.status_code == 404
+        assert "required high reasoning" in job["failure_reason"] and archive.status_code == 404
     else:
         assert job["status"] == ("partial" if outcome == "partial" else "complete"), job
         assert archive.status_code == 200 and result.json()["method"] == "B"
@@ -335,8 +340,8 @@ def test_client_runs_are_locked_to_method_b_with_fixed_settings(signed, monkeypa
     job = wait(client, run)
     assert job["method"] == "B" and job["status"] in {"complete", "partial"}
     config = seen[-1]
-    assert config.reader == "layout" and config.max_output_tokens == 24000 and config.max_usd == 5.0
-    assert config.chunk_chars == 24000 and config.reasoning_effort == "none"
+    assert config.reader == "layout" and config.max_output_tokens == 48000 and config.max_usd == 5.0
+    assert config.chunk_chars == 24000 and config.reasoning_effort == "high"
     # The team sign-in keeps its own choices.
     team = login(TEAM)
     assert team.get("/api/settings").json()["client_run_settings"] is None

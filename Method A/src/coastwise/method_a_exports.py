@@ -49,8 +49,10 @@ files names that shared format; the method column in manifest.csv names the meth
 """ + ONE_SHOT_README.split("\n\n", 3)[3]
 METADATA_COLUMNS = ["origin", "dataset_version", "run_id"]
 EXTRA_COLUMNS = {
+    "defects": ["model_returned", "reasoning_effort"],
     "inspections": ["grading_status", "grading_version"],
-    "manifest": ["context_pdf_pages", "low_text_pdf_pages", "grading_status", "grading_version", "publication_warnings"],
+    "manifest": ["context_pdf_pages", "low_text_pdf_pages", "grading_status", "grading_version", "publication_warnings",
+                 "method", "processed_pages", "missed_pages", "partially_processed_pages", "model_returned", "reasoning_effort"],
     "citations": ["source_sha256"],
 }
 WIDE = {"findings_text", "paragraph_text", "message", "measurements", "verified_quote",

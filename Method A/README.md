@@ -1,6 +1,6 @@
 # Coastwise · Method A
 
-Two PDF readers share this app and its output tables: Method A (native text, used by the saved library) and Method B (layout-aware, incognito uploads; client sign-ins always use it). Each run's `manifest.csv` names its method. The value `method-a-one-shot-1` names the shared table format. A preview or a run that extracts nothing produces no result tables.
+Two PDF readers share this app and its output tables: Method A (native text, used by the saved library) and Method B (layout-aware, used by temporary runs). Each run's `manifest.csv` names its method. The value `method-a-one-shot-1` names the shared table format. A preview or a run that extracts nothing produces no result tables.
 
 Extract concise, source-linked findings from native-text PDF inspection reports.
 
@@ -31,21 +31,15 @@ Alameda and Berkeley were restored from their exact saved results without new mo
 
 The current Method A library is separate from these static snapshots. This release preserves the team pages unchanged; their data is maintained by the team.
 
-## Incognito uploads
+## Temporary runs and the team library
 
-On the upload page, enable **Incognito upload** before choosing the PDF. Method A runs with the same limits, findings, source evidence and CSV/JSON/Excel/ZIP downloads. The private report is visible only to the browser session that uploaded it and never enters the saved report library, shared search or collection exports. Uploading a private copy of a saved PDF does not replace the saved version.
+Sign in with the team password to browse the full library. Choose **Upload report** and select a PDF. **Temporary run** is the default. Choose DeepSeek V4.1 Flash 1017 or Claude Opus 5.5 and select **Extract and grade defects**. Open a finding’s citation to inspect the PDF page, or use **Download inspection** for CSV, JSON, Excel and ZIP exports. **Preview source** opens the PDF without calling a model.
 
-Incognito uses temporary server files outside the persistent report directory. **Delete now** removes access immediately and cleans up the report's upload, previews, results and caches; if processing is active, file removal waits for it to finish. Completed/failed results expire after one hour; abandoned uploads expire after one hour. A cleanup task removes expired files within 30 seconds, and expired requests are denied immediately. Closing a tab is not an immediate deletion signal. Server restarts discard private sessions and reclaim orphaned temporary files. No private report content or run metrics are retained in Coastwise's durable index; ordinary hosting request logs and provider billing/retention still apply.
+Temporary uploads use Method B and belong to the uploading browser session. Results expire one hour after processing finishes. **Delete now** ends access immediately and removes the related upload, previews and results once active processing and downloads finish. A server restart discards temporary sessions. To keep a report for the team, choose **Save to team library** before selecting the file. This runs Method A with workspace billing. A temporary copy of a library PDF has its own result.
 
-**Client sign-in.** If `COASTWISE_CLIENT_PASSWORD` is set (it must differ from `COASTWISE_ACCESS_PASSWORD`), that password opens a client session for Mira: every upload it makes is incognito, whatever the checkbox says, it cannot start or update runs on shared uploads, and the saved pages stay readable. The team password keeps today's behaviour. Unset the variable to end all client sessions.
+The results show which pages were processed and which model the provider returned. **No pages were extracted** means that no selected page completed extraction. The failed run shows the known cause and has no findings downloads. **No findings found** includes the processed page count. Partial results identify coverage gaps.
 
-**Client-chosen password.** Instead of the variable, the client can choose their own password. Signed in with the team password, open `/client-access` and create a one-time setup link (valid 7 days; a new link voids any unused one) and send it to the client only. The client opens it, chooses a password of at least 12 characters, and is signed in with the same private-only rules. Only a salted scrypt hash is stored, in `client-access/client-access.json` next to the runs directory (`/data/client-access/` on Railway, created and handed to the app user by the container entrypoint; override with `COASTWISE_CLIENT_ACCESS_FILE`). The client can change it at `/client-password`. Using a new link replaces the client password and ends earlier client sessions, so a reset is never silent. Link creation and password changes are logged without the token or password.
-
-**Mira pilot billing.** Set `MIRA_PILOT_OPENROUTER_API_KEY` on the Railway production service to sponsor extractions for the Mira sign-in. Use a dedicated OpenRouter inference key with a $25 total limit and no reset. Both Mira password mechanisms use this key on the server. Sponsored Method B extractions use high reasoning with up to 48,000 output tokens per model call and 24,000 characters per source chunk. The per-report cap is $5, and source previews are free. A rejected or exhausted key surfaces a run failure or a coverage warning for a partially processed report. Team billing is separate.
-
-To end the Mira pilot, disable its dedicated key in OpenRouter and remove the Railway variable. Allow time for users to download temporary results before a restart. After restart, Mira can enter a personal OpenRouter key under *Connection and run settings* for each extraction.
-
-Report text is still sent to the configured model provider. Incognito does not promise zero-retention inference. This option supports the current single-process filesystem Railway deployment; cloud object-storage/queue hosting rejects private uploads rather than saving them. Multiple application processes do not share private session state.
+On the single-process Railway service, configure `MIRA_PILOT_OPENROUTER_API_KEY` with the existing dedicated OpenRouter key limited to $25 total with no reset. Both temporary model choices share this key, a $5 per-report cap, 24,000 characters per input chunk and up to 48,000 output tokens per call. The server requires high reasoning on initial and follow-up calls. A missing or exhausted pilot key surfaces an error. Existing private-only credentials continue to work. Temporary reports use local session storage and require filesystem hosting. Report text goes to the selected provider during extraction.
 
 ## Run locally
 
@@ -55,7 +49,7 @@ COASTWISE_DATA_DIR=.local/runs uv run python -m coastwise.method_a_release --dat
 uv run coastwise serve --host 127.0.0.1 --port 8765
 ```
 
-The saved showcase opens without model calls. The DSNY 2020–2025 high-reasoning runs use DeepSeek V4.1 Flash 1017 through DeepInfra, initially 24,000 native characters per chunk, up to 1,500 adjacent-context characters per side and at most four concurrent requests globally. Seventeen accepted chunks are reused; failed ranges are completed as 6,000-character and 2,000-character recovery chunks with no elapsed-time cutoff. The same $30 ledger retains initial billed/unknown charges and recovery usage. The new-upload defaults are unchanged.
+The saved showcase opens without model calls. The DSNY 2020–2025 high-reasoning runs use DeepSeek V4.1 Flash 1017 through DeepInfra, initially 24,000 native characters per chunk, up to 1,500 adjacent-context characters per side and at most four concurrent requests globally. Seventeen accepted chunks are reused; failed ranges are completed as 6,000-character and 2,000-character recovery chunks with no elapsed-time cutoff. The same $30 ledger retains initial billed/unknown charges and recovery usage.
 
 ## Findings and limitations
 

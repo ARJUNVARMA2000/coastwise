@@ -47,7 +47,7 @@ def setup_web(tmp_path, monkeypatch):
 
 
 def upload(client, pdf):
-    response = client.post("/api/uploads", headers=HEADERS,
+    response = client.post("/api/uploads", headers=HEADERS, data={"incognito_upload": "false"},
                            files={"file": ("inspection.pdf", pdf.read_bytes())})
     assert response.status_code == 200
     return response.json()["id"]

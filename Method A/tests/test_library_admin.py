@@ -57,7 +57,7 @@ def test_saved_runs_of_release_pdfs_are_refused(private_app, monkeypatch):  # no
     monkeypatch.setattr(web, "release_sources", lambda: {sha})
     saved = upload(client, pdf, private=False)
     response = client.post(f"/api/runs/{saved}", headers=HEADERS, data={"config": json.dumps({"workflow": "scoring"})})
-    assert response.status_code == 409 and "incognito" in response.text
+    assert response.status_code == 409 and "Temporary run" in response.text
     # A preview and an incognito run of the same PDF are still allowed.
     preview = client.post(f"/api/runs/{saved}", headers=HEADERS,
                           data={"config": json.dumps({"workflow": "scoring"}), "preview": "true"})

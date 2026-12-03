@@ -65,7 +65,7 @@ def test_method_b_is_refused_for_saved_uploads(private_app):  # noqa: F811
     upload_id = upload(client, pdf, private=False)
     response = client.post(f'/api/runs/{upload_id}', headers=HEADERS,
                            data={'config': json.dumps({'workflow': 'scoring', 'reader': 'layout'})})
-    assert response.status_code == 400 and 'incognito' in response.text
+    assert response.status_code == 400 and 'Temporary run' in response.text
     # Method A on the same saved upload is unchanged.
     assert start(client, upload_id)
 

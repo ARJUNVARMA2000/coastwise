@@ -1,21 +1,31 @@
 """Private runs must stay session-owned and outside all durable report data."""
 import asyncio
+import csv
 import hashlib
+import io
 import json
 import threading
 import time
+from functools import partial
 from types import SimpleNamespace
 
+import httpx
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
-from test_method_a_one_shot_web import OneShotModel, make_report
+from test_method_a_one_shot_web import OneShotModel, make_report, payload
 from test_scoring_web import HEADERS, setup_web
 
 from coastwise import extraction_workspace, incognito, method_a_one_shot, web
+from coastwise.models import FLASH, OPUS
+from coastwise.provider import OpenRouter
+
+REAL_CLIENT = method_a_one_shot.make_client
 
 
 @pytest.fixture
 def private_app(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIRA_PILOT_OPENROUTER_API_KEY", "fixture-pilot-key")
     durable = tmp_path / "durable"
     durable.mkdir()
     setup_web(durable, monkeypatch)
@@ -57,6 +67,120 @@ def wait(client, identity):
 def snapshot(root):
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in root.rglob('*') if p.is_file()}
+
+
+@pytest.mark.parametrize("model, route", [(FLASH, None), (OPUS, ["anthropic"])])
+@pytest.mark.parametrize("outcome", ["success", "empty", "failed", "budget", "split"])
+def test_team_temporary_extraction(private_app, monkeypatch, model, route, outcome):
+    client, manager, durable, pdf = private_app
+    monkeypatch.setenv("COASTWISE_AUTH_REQUIRED", "1")
+    monkeypatch.setenv("COASTWISE_ACCESS_PASSWORD", "test-team")
+    monkeypatch.setenv("COASTWISE_SESSION_SECRET", "fixture-signing-secret" * 3)
+    assert client.get("/api/settings").status_code == 401
+    assert client.post("/login", data={"password": "test-team"}, follow_redirects=False).status_code == 303
+    if outcome == "split":
+        with pymupdf.open(pdf) as doc:
+            page = doc.new_page()
+            page.insert_text((40, 80), "General inspection observations and source limitations for the second page.")
+            pdf = pdf.with_name("two-pages.pdf")
+            doc.save(pdf)
+    saved = start(client, upload(client, pdf, private=False))
+    assert wait(client, saved)["status"] == "complete"
+    library = client.get("/api/extraction").json()
+    collection = client.get("/api/extraction/download?format=json").json()
+    before = snapshot(durable)
+    returned_model = model + "-provider-revision"
+    calls = []
+
+    def provider(request):
+        path = request.url.path.rsplit("/", 1)[-1]
+        calls.append(path)
+        if path == "models":
+            completion_price = "0.001" if outcome == "budget" else "0.000003"
+            return httpx.Response(200, json={"data": [{"id": model, "supported_parameters": ["reasoning", "response_format", "temperature"],
+                "pricing": {"prompt": "0.000001", "completion": completion_price}}]})
+        assert request.headers["Authorization"] == "Bearer fixture-pilot-key"
+        if path == "key":
+            return httpx.Response(200, json={"data": {"limit_remaining": 22}})
+        assert path == "completions"
+        body = json.loads(request.content)
+        assert body["model"] == model and body["reasoning"] == {"effort": "high"}
+        assert body["max_tokens"] == 48000
+        assert body["provider"]["require_parameters"] and not body["provider"]["allow_fallbacks"]
+        assert body["provider"].get("only") == route
+        assert body["provider"]["max_price"]["completion"] == 3 and ("temperature" in body) == (model == FLASH)
+        if outcome == "failed":
+            return httpx.Response(402)
+        answer = payload() if outcome != "empty" else {k: [] for k in payload()}
+        stop = "length" if outcome == "split" and calls.count("completions") == 1 else "stop"
+        return httpx.Response(200, json={"model": returned_model, "usage": {"cost": 0.002},
+            "choices": [{"message": {"content": json.dumps(answer)}, "finish_reason": stop}]})
+
+    monkeypatch.setattr(method_a_one_shot, "make_client", REAL_CLIENT)
+    monkeypatch.setattr(method_a_one_shot, "OpenRouter", partial(OpenRouter, transport=httpx.MockTransport(provider)))
+    # Omitting the storage field must keep even a byte-identical library PDF temporary from upload onward.
+    source = client.post("/api/uploads", headers=HEADERS, files={"file": ("temporary-copy.pdf", pdf.read_bytes())}).json()
+    assert source["incognito"] and source["id"] in manager.entries
+    url = f"/api/runs/{source['id']}"
+    assert client.post(url, headers=HEADERS, data={"config": '{"model":"unknown"}'}).status_code == 400
+    preview = start(client, source["id"], preview=True)
+    assert wait(client, preview)["stage"] == "Source preview" and calls == []
+    options = {"model": model, "reasoning_effort": "none", "provider": "wrong", "reader": "native", "max_usd": 100}
+    response = client.post(url, headers=HEADERS, data={"config": json.dumps(options), "api_key": "ignored-key"})
+    assert response.status_code == 200, response.text
+    run = response.json()["id"]
+    job = wait(client, run)
+    summary = client.get(f"/api/runs/{run}/result").json()
+    assert summary["config"]["max_usd"] == 5
+    count = 2 if outcome == "split" else 1
+    if outcome in {"failed", "budget"}:
+        assert job["status"] == "failed" and job["processed_page_count"] == 0
+        assert job["stage"] == "No pages were extracted"
+        assert ("budget" if outcome == "budget" else "402") in job["failure_reason"]
+        if outcome == "budget":
+            assert "completions" not in calls
+        assert client.get(f"/api/runs/{run}/download/four-table.zip").status_code == 404
+        assert client.get(f"/api/extraction/download?private={run}").status_code == 409
+    else:
+        assert job["status"] == "complete" and job["processed_page_count"] == count
+        assert summary["metrics"]["model_returned"] == [returned_model]
+        assert calls.count("completions") == (3 if outcome == "split" else 1)
+        export = client.get(f"/api/extraction/download?private={run}&format=json").json()
+        manifest, = export["manifest"]
+        assert manifest["model_returned"] == [returned_model] and manifest["reasoning_effort"] == "high"
+        assert manifest["processed_pages"] == list(range(1, count + 1)) and manifest["missed_pages"] == []
+        csv_text = client.get(f"/api/runs/{run}/download/manifest.csv").text
+        row, = csv.DictReader(io.StringIO(csv_text))
+        assert json.loads(row["model_returned"]) == [returned_model] and row["reasoning_effort"] == "high"
+        if outcome == "empty":
+            assert job["stage"] == "No findings found" and export["defects"] == []
+        else:
+            csv_text = client.get(f"/api/runs/{run}/download/defects.csv").text
+            finding = next(csv.DictReader(io.StringIO(csv_text)))
+            assert json.loads(finding["model_returned"]) == [returned_model] and finding["reasoning_effort"] == "high"
+            cite = export["citations"][0]
+            source_path = f"{cite['source_sha256']}/{cite['page']}?private={run}&citation={cite['evidence_id']}"
+            assert client.get("/api/extraction/page/" + source_path).headers["content-type"] == "image/png"
+    assert client.get("/api/extraction").json() == library
+    assert client.get("/api/extraction/download?format=json").json() == collection
+    assert snapshot(durable) == before
+    other_browser = TestClient(web.app)
+    assert other_browser.post("/login", data={"password": "test-team"}, follow_redirects=False).status_code == 303
+    assert other_browser.get("/api/extraction").json() == library
+    assert other_browser.get(f"/api/runs/{run}/result").status_code == 404
+    assert other_browser.get(f"/api/extraction/download?private={run}").status_code == 404
+    assert client.delete(f"/api/runs/{run}", headers=HEADERS).json()["deleted"]
+    assert client.get(f"/api/runs/{run}/result").status_code == 404
+    assert client.get(f"/api/runs/{saved}/download/source.pdf").content == pdf.read_bytes()
+
+
+def test_temporary_upload_without_pilot_key_only_allows_preview(private_app, monkeypatch):
+    client, _manager, _durable, pdf = private_app
+    monkeypatch.delenv("MIRA_PILOT_OPENROUTER_API_KEY")
+    identity = upload(client, pdf)
+    response = client.post(f"/api/runs/{identity}", headers=HEADERS, data={"config": "{}", "api_key": "ignored"})
+    assert response.status_code == 400 and "pilot key" in response.text
+    assert wait(client, start(client, identity, preview=True))["stage"] == "Source preview"
 
 
 def test_private_results_evidence_exports_and_ownership(private_app):

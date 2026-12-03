@@ -1,11 +1,16 @@
 """A small explicit shortlist, checked against OpenRouter's live catalog."""
 
+FLASH = "deepseek/deepseek-v4.1-flash-1017"
+OPUS = "anthropic/claude-opus-5.5"
+# Flash uses OpenRouter's compatible route. Opus uses the Anthropic endpoint.
+TEMPORARY_PROVIDERS = {FLASH: "", OPUS: "anthropic"}
+
 FEATURED_MODELS = (
     ("openai/gpt-6-sol", "GPT-6 Sol", "OpenAI"),
     ("anthropic/claude-sonnet-5.5", "Claude Sonnet 5.5", "Anthropic"),
     ("google/gemini-3.8-flash", "Gemini 3.8 Flash", "Google"),
     ("openai/gpt-6-luna", "GPT-6 Luna", "OpenAI"),
-    ("deepseek/deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash 1017", "DeepSeek"),
+    (FLASH, "DeepSeek V4.1 Flash 1017", "DeepSeek"),
 )
 
 

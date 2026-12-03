@@ -109,7 +109,9 @@ class OpenRouter:
                 "stream": False}
         if self.provider:
             body["provider"]["only"] = [self.provider]
-        if getattr(self, "temperature_supported", False):
+        # Anthropic thinking controls its own temperature.
+        high_reasoning = getattr(self, "reasoning_effort", None) == "high"
+        if getattr(self, "temperature_supported", False) and not (high_reasoning and self.model.startswith("anthropic/")):
             body["temperature"] = 0
         if getattr(self, "reasoning_effort", None) and getattr(self, "reasoning_supported", False):
             body["reasoning"] = {"enabled": False} if self.reasoning_effort == "none" else {"effort": self.reasoning_effort}
@@ -121,13 +123,14 @@ class OpenRouter:
         # UTF-8 byte length is a conservative token allowance, including schema/tool payload.
         allowance = len(json.dumps(body).encode()) + self.max_tokens
         prices = getattr(self, "budget_pricing", self.pricing)
-        if self.ledger is not None:
+        if self.ledger is not None or high_reasoning:
             # OpenRouter's routing limits are in dollars per million tokens, except per request.
             body["provider"]["max_price"] = {
-                "prompt": prices["prompt"] * 1_000_000,
-                "completion": prices["completion"] * 1_000_000,
-                "request": prices.get("request", 0),
+                "prompt": float(prices["prompt"]) * 1_000_000,
+                "completion": float(prices["completion"]) * 1_000_000,
+                "request": float(prices.get("request", 0)),
             }
+        if self.ledger is not None:
             # Cached input can also be billed. Use the higher published per-token rate.
             prompt_rate = max(float(tier.get(key, 0)) for tier in (self.pricing, *self.pricing.get("overrides", []))
                               for key in ("prompt", "input_cache_read", "input_cache_write"))

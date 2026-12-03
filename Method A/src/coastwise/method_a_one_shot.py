@@ -9,6 +9,7 @@ import asyncio
 import json
 import re
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from fractions import Fraction
@@ -23,6 +24,7 @@ from . import method_a_rules as rules
 from .baseline import ASSETS, digest, save_json
 from .config import server_key
 from .defects import array, enum, obj
+from .models import FLASH, OPUS
 from .provider import ModelError, OpenRouter, parse_completion
 
 VERSION = "method-a-one-shot-1"
@@ -50,7 +52,7 @@ LAYOUT_LIMIT = ("Native text only: findings confined to scans, photographs, draw
 
 @dataclass
 class OneShotConfig:
-    model: str = "deepseek/deepseek-v4.1-flash-1017"
+    model: str = FLASH
     provider: str = ""
     chunk_chars: int = 24000
     context_chars: int = 1500
@@ -64,7 +66,7 @@ class OneShotConfig:
     def __post_init__(self):
         if self.reader not in {"native", "layout"}:
             raise ValueError("Reader must be native (Method A) or layout (Method B)")
-        if not self.model.startswith("deepseek/"):
+        if not self.model.startswith("deepseek/") and not (self.reader == "layout" and self.model == OPUS):
             raise ValueError("Method A requires the configured DeepSeek model")
         if not 2000 <= self.chunk_chars <= 100000 or not 0 <= self.context_chars <= 4000:
             raise ValueError("Invalid Method A chunk/context limits")
@@ -78,7 +80,7 @@ class OneShotConfig:
 
 
 def make_client(config: OneShotConfig, key: str | None = None) -> OpenRouter:
-    client = OpenRouter(key or server_key(), config.model, config.provider, config.max_usd,
+    client = OpenRouter(server_key() if key is None else key, config.model, config.provider, config.max_usd,
                         config.max_output_tokens, max_total_tokens=10_000_000, max_attempts=1,
                         timeout_seconds=600 if config.reasoning_effort == "high" else 180, capture_responses=True)
     client.reasoning_effort = config.reasoning_effort
@@ -454,7 +456,7 @@ def merge_chunks(entries: list[dict], pages: list[dict]) -> dict:
 
 
 async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotConfig, *, client=None,
-                     preview=False, progress=None, max_runtime_seconds=1200, source_name=None, body_pages=()) -> dict:
+                     preview=False, progress=None, max_runtime_seconds=1200, source_name=None, body_pages=None) -> dict:
     started = time.monotonic()
     deadline = started + max_runtime_seconds
     if (output / "result.json").exists() or (output / "input.json").exists():
@@ -467,7 +469,7 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
         with pymupdf.open(pdf) as document:
             page_count = len(document)
         all_pages = set(range(1, page_count + 1))
-        selected = set(body_pages) if body_pages else all_pages
+        selected = all_pages if body_pages is None else set(body_pages)
         if not selected <= all_pages:
             raise ValueError("Selected pages are outside this PDF")
         # Method B's OCR and table rebuilding are slow; do them only for the pages that will be read.
@@ -476,14 +478,14 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
         pages = native_pages(pdf)
         page_count = len(pages)
         all_pages = {p["page"] for p in pages}
-        selected = set(body_pages) if body_pages else all_pages
+        selected = all_pages if body_pages is None else set(body_pages)
         if not selected <= all_pages:
             raise ValueError("Selected pages are outside this PDF")
     layout = config.reader == "layout"
     request_cap = method_b_layout.MAX_REQUESTS if layout else config.max_requests
     chunks = chunk_text([p for p in pages if p["page"] in selected], config.chunk_chars, config.context_chars,
                         method_b_layout.ROWS_PER_CHUNK if layout else None)
-    if len(chunks) > request_cap:
+    if not preview and len(chunks) > request_cap:
         raise ValueError(f"This report needs {len(chunks)} chunks, exceeding the {request_cap}-request cap")
     prompt = system_prompt()
     if config.reader == "layout":
@@ -568,10 +570,14 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
         if owned and client:
             await client.close()
     entries.sort(key=lambda e: e["chunk"]["index"])
+    skipped = len(chunks) - sum(e["chunk"]["index"] < len(chunks) for e in entries)
     # A chunk that was split is replaced by its halves; only the pieces that were finally sent count.
     entries = [e for e in entries if not e.get("split")]
     failures.extend({"chunk": e["chunk"]["index"], "pages": e["chunk"]["pages"], "message": e["failure"]}
                     for e in entries if "failure" in e)
+    failures.extend({"chunk": c["index"], "pages": c["pages"],
+                     "message": "Request or runtime limit reached before the follow-up could run."}
+                    for c in followups)
     combined = merge_chunks(entries, pages)
     dropped_no_damage = 0
     if config.reader == "layout":
@@ -584,12 +590,21 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
     low_text = [p["page"] for p in pages if p["page"] in selected
                 and sum(len(q["text"].strip()) for q in p["paragraphs"]) < 50]
     failed_pages = sorted({p for f in failures for p in f["pages"]})
-    complete = bool(chunks) and valid == len(entries) and not failures and not low_text
-    status = "preview" if preview else "complete" if complete else "partial" if valid else "failed"
+    # A page split across calls is processed only when every primary piece validated.
+    # Optional row rechecks can add findings, but cannot establish first-pass coverage.
+    expected = Counter(u["page"] for c in chunks for u in c["primary"])
+    validated = Counter(u["page"] for e in entries if e["payload"] is not None
+                        and not e["chunk"].get("retry_of_uncited_rows") for u in e["chunk"]["primary"])
+    processed = {p for p, count in validated.items() if count == expected[p]}
+    missed = selected - processed
+    complete = bool(processed) and not missed and not failures and not low_text
+    status = "preview" if preview else "complete" if complete else "partial" if processed else "failed"
     logs = getattr(client, "logs", []) if client else []
+    returned_models = sorted({e["model_returned"] for e in logs if e.get("model_returned")})
     costs = [entry.get("usage", {}).get("cost") for entry in logs]
     billed = sum(float(c) for c in costs if c is not None) if costs and all(c is not None for c in costs) else (0.0 if not logs else None)
-    metrics = {"model": config.model, "requests": len(logs), "request_count": len(logs),
+    metrics = {"model": config.model, "model_returned": returned_models, "reasoning_effort": config.reasoning_effort,
+               "requests": len(logs), "request_count": len(logs),
                "chunks_total": len(entries), "chunks_valid": valid, "dropped_no_damage_records": dropped_no_damage, "runtime_seconds": round(time.monotonic() - started, 3),
                "billed_usd": billed, "known_billed_usd": sum(float(c) for c in costs if c is not None),
                "cost_unknown": any(c is None for c in costs), "reserved_usd": getattr(client, "reserved", 0) if client else 0,
@@ -604,15 +619,19 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
     result = {**provenance, **combined, "source_sha256": provenance["input_sha256"], "status": status,
               "document_kind": "inspection_report", "context_pages": [], "failures": failures,
               "coverage": {"pdf_pages": page_count, "selected_pdf_pages": sorted(selected) if selected != all_pages else [],
+                           "processed_pages": sorted(processed), "missed_pages": sorted(missed),
+                           "partially_processed_pages": sorted(validated.keys() - processed),
                            "complete": complete, "failed_pages": failed_pages, "low_text_pages": low_text,
-                           "chunks_skipped": len(chunks) if preview else len(chunks) - len(entries)}, "metrics": metrics}
+                           "chunks_skipped": skipped}, "metrics": metrics}
     if layout_stats is not None:
         result["layout"] = layout_stats
         if layout_stats["ocr_skipped"]:
             result["limitations"].append("Pages treated as images (no usable OCR text): " + ", ".join(
                 str(p["page"]) for p in layout_stats["ocr_skipped"]))
-    if not chunks:
-        result["limitations"].append("No usable embedded text; this PDF may be scanned/image-only. No model call was made.")
+    if not selected:
+        result["limitations"].append("No PDF pages were selected. No model call was made.")
+    elif not chunks:
+        result["limitations"].append("No readable text in the selected pages. They may be scanned/image-only. No model call was made.")
     if low_text:
         result["limitations"].append("Blank, image-only or low-text PDF pages: " + ", ".join(map(str, low_text)))
     save_json(output / "requests.json", logs)
@@ -626,12 +645,14 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
 def to_tables(result: dict) -> dict:
     """Project concise results to the existing linked tables, without model calls."""
     tables = {name: [] for name in ft.COLUMNS}
+    metrics = result["metrics"]
+    model_details = {k: metrics[k] for k in ("model_returned", "reasoning_effort") if k in metrics}
     evidence = {e["id"]: e for e in result["evidence"]}
     contexts = {c["id"]: c for c in result["contexts"]}
     source, sha = result["source_filename"], result["input_sha256"]
     year = re.search(r"\b(?:19|20)\d{2}\b", source)
     year = year[0] if year else ""
-    coverage = "complete" if result["coverage"]["complete"] else "partial"
+    coverage = result["status"]
     if result["coverage"]["selected_pdf_pages"] and result["status"] == "complete":
         coverage = "sample_complete"
     structures, observations, inspection_ids = {}, {}, {}
@@ -723,7 +744,7 @@ def to_tables(result: dict) -> dict:
             "assessment_rationale": assessment["reason"], "assessment_evidence": grade_ids,
             "assessment_confidence": "provisional" if assessment["grade"] else "low", "assessment_ambiguity": "",
             "assessment_missing_information": "" if assessment["grade"] else assessment["reason"], "assessment_conversions": [],
-            "grading_model": result["config"]["model"], "grading_version": VERSION,
+            "grading_model": result["config"]["model"], "grading_version": VERSION, **model_details,
             "grading_prompt_sha256": result["prompt_sha256"], "grading_rubric_sha256": digest((ASSETS / "rubric.txt").read_bytes()),
             "grading_rules_sha256": digest(json.dumps(rules.RULES, sort_keys=True)), "grading_input_sha256": sha}
         for field in ("defect_type", "severity", "severity_scale", "location", "findings_text"):
@@ -755,7 +776,6 @@ def to_tables(result: dict) -> dict:
     for limitation in result["limitations"]:
         tables["review"].append({"source_file": source, "table": "manifest", "row_id": source,
                                 "field": "coverage", "code": "native_text_limitation", "message": limitation})
-    metrics = result["metrics"]
     tables["manifest"].append({"source_file": source, "source_sha256": sha, "report_year": year,
         "pdf_pages": result["coverage"]["pdf_pages"], "document_kind": result["document_kind"], "coverage": coverage,
         "chunks_total": metrics["chunks_total"], "chunks_valid": metrics["chunks_valid"],
@@ -768,5 +788,8 @@ def to_tables(result: dict) -> dict:
         "match_exact": sum(c["match"] == "exact" for c in tables["citations"]), "match_partial": 0,
         "match_not_found": sum(c["match"] != "exact" for c in tables["citations"]), "billed_usd": metrics["billed_usd"],
         "model": metrics["model"], "selected_pdf_pages": result["coverage"]["selected_pdf_pages"],
+        **model_details,
+        **{k: result["coverage"][k] for k in ("processed_pages", "missed_pages", "partially_processed_pages")
+           if k in result["coverage"]},
         "body_coverage_gaps": result["failures"], "schema_version": VERSION, "method": result.get("method", "A"), "reviewed_overrides": False})
     return tables

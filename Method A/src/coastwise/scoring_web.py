@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 
 from .baseline import ASSETS, BaselineConfig
+from .models import FLASH, TEMPORARY_PROVIDERS
 
 SCORING_FILES = ["assessment.json", "assessments.csv", "components.csv", "evidence.csv", "citations.csv",
                  "metrics.csv", "metrics.json", "review_flags.json", "result.json", "outputs.zip"]
@@ -13,7 +14,7 @@ def default_scoring_prompt() -> str:
 
 @dataclass
 class ScoringWebConfig(BaselineConfig):
-    model: str = "deepseek/deepseek-v4.1-flash-1017"
+    model: str = FLASH
     chunk_chars: int = 24000
     max_output_tokens: int = 12000
     workflow: str = "scoring"
@@ -37,7 +38,7 @@ class ScoringWebConfig(BaselineConfig):
         if self.extraction_mode not in {"method_a_one_shot", "report_v1", "defect_v1", "four_table_v1", "four_table_v2"}:
             raise ValueError("Unknown extraction mode")
         if self.extraction_mode == "method_a_one_shot":
-            if self.model != "deepseek/deepseek-v4.1-flash-1017":
+            if self.model != FLASH and not (self.reader == "layout" and self.model in TEMPORARY_PROVIDERS):
                 raise ValueError("Method A uses deepseek/deepseek-v4.1-flash-1017")
             if self.full_schema:
                 raise ValueError("Method A uses its compact defect schema")

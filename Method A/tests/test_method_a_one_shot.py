@@ -170,7 +170,7 @@ def test_scanned_or_blank_pdf_has_no_model_calls(tmp_path):
     assert result["coverage"]["low_text_pages"] == [1]
     assert any("image-only" in message for message in result["limitations"])
     tables = ma.to_tables(result)
-    assert not tables["defects"] and tables["inspections"][0]["coverage"] == "partial"
+    assert not tables["defects"] and tables["inspections"][0]["coverage"] == "failed"
 
 
 def test_invalid_schema_and_quote_preserve_raw_without_repair(tmp_path):

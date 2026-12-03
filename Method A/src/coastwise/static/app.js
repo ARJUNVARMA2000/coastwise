@@ -21,16 +21,49 @@ async function api(url, options = {}) {
   return response.json();
 }
 function error(message) { $('formError').textContent = message; $('formError').hidden = !message; }
-function setBusy(value) { busy = value; $('workflow').disabled=value; $('preview').disabled = value || !uploadId; $('extract').disabled = value || !uploadId; $('newRun').disabled = value; $('newAssessment').disabled=value; $('removeFile').disabled = value; $('fileInput').disabled = value; if(settings?.private_only)$('incognitoUpload').checked=true;$('incognitoUpload').disabled=value||Boolean(uploadId)||settings?.incognito_available===false||$('methodChoice').value==='layout'||Boolean(settings?.private_only); $('methodChoice').disabled=value||(Boolean(uploadId)&&!privateUpload)||settings?.incognito_available===false||Boolean(settings?.private_only); }
+function temporaryMode() { return $('storageMode').value === 'temporary'; }
+
+function setBusy(value) {
+  busy = value;
+  for (const id of ['workflow', 'newRun', 'newAssessment', 'removeFile']) $(id).disabled = value;
+  for (const id of ['preview', 'extract']) $(id).disabled = value || !uploadId;
+  $('fileInput').disabled = value || !settings || (temporaryMode() && !settings.incognito_available);
+  $('storageMode').disabled = value || Boolean(uploadId) || Boolean(settings?.private_only);
+  $('model').disabled = value || !temporaryMode();
+}
+
+function configureStorage() {
+  const temporary = temporaryMode();
+  const fixed = settings.temporary_run_settings;
+  $('storageHint').textContent = temporary
+    ? (settings.incognito_available ? 'Only this browser can open a temporary run. Results expire one hour after processing finishes.'
+      : 'Temporary storage is unavailable on this host. Choose Save to team library to upload.')
+    : 'Anyone signed in to the team library can open this PDF and its saved results.';
+  $('workflowHint').textContent = temporary
+    ? 'Method B reads tables and scanned pages. Both models use high reasoning, up to $5 per report.'
+    : 'Method A reads native PDF text. Scanned and image-only findings may be missed.';
+  $('browserKey').hidden = temporary ? !settings.own_key_required : settings.hosted;
+  $('keyHint').textContent = temporary
+    ? (settings.own_key_required ? 'Enter your OpenRouter key for this temporary run.' :
+      settings.temporary_key_configured ? 'Temporary extractions use the pilot budget.' : 'A pilot key is required for extraction. Source preview is free.')
+    : (settings.has_server_key ? 'Saved extractions use the workspace key.' : 'An OpenRouter key is required for extraction.');
+  for (const id of ['provider', 'maxUsd', 'maxTokens', 'maxRequests', 'chunkChars']) $(id).disabled = temporary;
+  $('provider').value = temporary ? ($('model').value === METHOD_A_MODEL ? '' : 'anthropic') : settings.default_provider;
+  $('maxUsd').value = temporary ? fixed.max_usd : 1;
+  $('maxTokens').value = temporary ? fixed.max_output_tokens : settings.scoring_defaults.max_output_tokens;
+  $('chunkChars').value = settings.scoring_defaults.chunk_chars;
+  if (!temporary) $('model').value = METHOD_A_MODEL;
+  setBusy(busy);
+}
 function clearResults() { currentResult = null; $('results').hidden = true; $('reportNavigation').hidden=true; $('assessmentSummary').hidden=true; $('usageSummary').hidden=true; $('failurePanel').hidden = true; $('emptyState').hidden = false; $('progressPanel').hidden = true; }
 async function upload(file) {
-  if (!file || busy) return;
+  if (!file || $('fileInput').disabled || busy) return;
   if (!file.name.toLowerCase().endsWith('.pdf')) return error('Choose a PDF file.');
   clearBulkSelection(); uploadStartedAt = Date.now(); processingStartedAt = null;
   error(''); setBusy(true); $('fileMeta').textContent = 'Uploading…';
   try {
     const form = new FormData(); form.append('file', file);
-    form.append('incognito_upload', String($('incognitoUpload').checked));
+    form.append('incognito_upload', String(temporaryMode()));
     const data = await api('/api/uploads', {method:'POST',body:form});
     privateUpload = Boolean(data.incognito); $('privateNotice').hidden = !privateUpload;
     uploadId = data.id; runId=null; history.replaceState(null,'',location.pathname); clearResults();
@@ -40,8 +73,8 @@ async function upload(file) {
   } catch (e) { error(e.message); } finally { setBusy(false); }
 }
 function config() {
-  return {workflow:'scoring', extraction_mode:'method_a_one_shot', reader:$('methodChoice').value,
-    full_schema:false, model:METHOD_A_MODEL,
+  return {workflow:'scoring', extraction_mode:'method_a_one_shot', reader:temporaryMode() ? 'layout' : 'native',
+    full_schema:false, model:$('model').value,
     provider:$('provider').value.trim(),system_prompt:$('systemPrompt').value,pages:$('pages').value,
     chunk_chars:Number($('chunkChars').value),max_usd:Number($('maxUsd').value),
     max_output_tokens:Number($('maxTokens').value),max_requests:Number($('maxRequests').value),max_runtime_seconds:600};
@@ -50,7 +83,9 @@ async function start(preview) {
   if(bulkUploads.length>1)return startBatch(preview);
   if (!uploadId || busy) return;
   error('');
-  const sponsored = settings.billing_mode === 'mira_pilot';
+  const sponsored = privateUpload && settings.temporary_key_configured;
+  if (!preview && privateUpload && !sponsored && !settings.own_key_required)
+    return error('The temporary-run pilot key is missing. Ask the workspace owner to configure it.');
   if (!preview && !sponsored && !settings.has_server_key && !$('apiKey').value.trim()) {
     if (settings.own_key_required) {
       document.querySelector('.settings-details').open = true; $('apiKey').focus();
@@ -70,6 +105,7 @@ async function start(preview) {
   $('progressCount').textContent = '';
   try {
     const job = await api(`/api/runs/${uploadId}`,{method:'POST',body:form}); runId = job.id;
+    if (job.incognito && !preview) uploadId = runId;
     const timing=JSON.parse(sessionStorage.getItem('coastwise-method-a-pending')||'{}');
     sessionStorage.setItem('coastwise-method-a-'+runId,JSON.stringify({...timing,runId}));
     sessionStorage.removeItem('coastwise-method-a-pending');
@@ -87,7 +123,11 @@ async function poll(expectedId=runId) {
     $('progressPanel').hidden = true; setBusy(false);
     if (['failed','skipped','unavailable'].includes(job.status)) {
       $('workspaceTitle').textContent = job.filename || 'Report';
-      $('failurePanel').hidden = false; $('failureMessage').textContent = job.stage; return;
+      $('failureTitle').textContent = job.failure_reason ? job.stage : 'Run failed';
+      $('failureMessage').textContent = job.failure_reason || job.stage;
+      $('failureModel').textContent = job.model_returned?.length ? 'Model returned · ' + job.model_returned.join(', ') : '';
+      $('failurePanel').hidden = false;
+      return;
     }
     const loaded = await api(`/api/runs/${expectedId}/result`);
     if(expectedId!==runId)return;
@@ -202,7 +242,7 @@ async function discardPrivate(){
     sessionStorage.removeItem('coastwise-method-a-'+id);
   }
 }
-async function clear(){if(busy)return;try{await discardPrivate();}catch(e){error(e.message);return;}savedOpenSequence++;clearBulkSelection();hideLibrary();uploadId=null;runId=null;privateUpload=false;$('privateNotice').hidden=true;currentReportRow=null;history.replaceState(null,'','?new=1');$('fileInput').value='';$('fileCard').hidden=true;$('dropzone').hidden=false;clearResults();setWorkspaceView('new');setBusy(false);updateBulkButton();error('');$('workspaceTitle').textContent='Upload report';}
+async function clear(){if(busy)return;try{await discardPrivate();}catch(e){error(e.message);return;}savedOpenSequence++;clearBulkSelection();hideLibrary();uploadId=null;runId=null;privateUpload=false;$('privateNotice').hidden=true;currentReportRow=null;history.replaceState(null,'','?new=1');$('fileInput').value='';$('fileCard').hidden=true;$('dropzone').hidden=false;clearResults();setWorkspaceView('new');$('storageMode').value='temporary';$('model').value=METHOD_A_MODEL;configureStorage();setBusy(false);updateBulkButton();error('');$('workspaceTitle').textContent='Upload report';}
 $('deletePrivate').onclick=async()=>{
   try{await discardPrivate();busy=false;await clear();}catch(e){error(e.message);}
 };
@@ -219,29 +259,8 @@ $('workflow').onchange=()=>{updateWorkflow();updateBulkButton();};
 document.querySelectorAll('input[name=method]').forEach(el=>el.onchange=()=>{$('methodDescription').textContent=methodDescriptions[el.value];});
 document.querySelectorAll('[data-tab]').forEach(el=>el.onclick=()=>{activeTab=el.dataset.tab;renderTab();});
 $('search').oninput=renderTab; $('closeEvidence').onclick=closeSourceEvidence;
-function configureMiraSession(sponsored) {
-  $('incognitoUpload').checked = true;
-  $('incognitoHint').textContent = 'Only this browser can open your uploads. Temporary files expire one hour after processing finishes. Report text goes to the model provider. ';
-  const change = document.createElement('a');
-  change.href = '/client-password';
-  change.textContent = 'Change your password';
-  $('incognitoHint').append(change);
-
-  $('miraPilotNotice').hidden = !sponsored;
-  $('browserKey').hidden = sponsored;
-  $('apiKey').disabled = sponsored;
-  $('keyHint').textContent = sponsored
-    ? 'Method B uses high reasoning. You can choose the PDF pages to extract.'
-    : 'Enter your own OpenRouter key for this run. Method B uses fixed settings with a $5 per-report cap. You can choose the PDF pages to extract.';
-  $('methodChoice').value = 'layout';
-  $('methodChoice').dispatchEvent(new Event('change'));
-  for (const id of ['provider', 'maxUsd', 'maxTokens', 'maxRequests', 'chunkChars']) {
-    $(id).disabled = true;
-    $(id).title = 'Fixed for this sign-in';
-  }
-  $('maxUsd').value = String(settings.client_run_settings.max_usd);
-  $('maxTokens').value = String(settings.client_run_settings.max_output_tokens);
-}
+$('storageMode').onchange = configureStorage;
+$('model').onchange = configureStorage;
 
 (async () => {
   try {
@@ -250,10 +269,8 @@ function configureMiraSession(sponsored) {
     $('rubricText').textContent = settings.scoring_rubric;
     updateWorkflow(false);
     $('openLibrary').onclick = () => location.assign('/extraction');
-    if (settings.has_server_key) $('keyHint').textContent = 'A server API key is configured.';
-    if (settings.private_only) configureMiraSession(settings.billing_mode === 'mira_pilot');
+    configureStorage();
     if (settings.hosted) {
-      $('browserKey').hidden = !settings.own_key_required;
       $('workspaceLocation').textContent = 'Hosted workspace';
       $('dropzone').querySelector('span:last-of-type').textContent = `Drop a PDF here · up to ${settings.max_upload_mb} MB`;
     }
@@ -289,10 +306,11 @@ async function openSavedRun(saved,tab=null){
   if(sequence!==savedOpenSequence)return;
   currentReportRow=allLibraryRows.find(r=>r.id===saved)||libraryRows.find(r=>r.id===saved)||null;
   privateUpload=Boolean(job.incognito);$('privateNotice').hidden=!privateUpload;
-  $('incognitoUpload').checked=privateUpload;
+  $('storageMode').value=privateUpload?'temporary':'saved';
+  $('model').value=job.model||METHOD_A_MODEL;
   runId=saved;uploadId=saved;history.replaceState(null,'',reportUrl(saved));
   $('filename').textContent=job.filename;$('fileMeta').textContent=`${job.pages} PDF pages · saved run`;
-  $('fileCard').hidden=false;$('dropzone').hidden=true;$('workflow').value=job.workflow||'extraction';updateWorkflow();
+  $('fileCard').hidden=false;$('dropzone').hidden=true;$('workflow').value=job.workflow||'extraction';updateWorkflow();configureStorage();
   clearResults();$('emptyState').hidden=true;$('progressPanel').hidden=!['running','queued'].includes(job.status);
   setBusy(['running','queued'].includes(job.status));await poll();
   if(sequence!==savedOpenSequence)return;
@@ -300,12 +318,3 @@ async function openSavedRun(saved,tab=null){
   window.scrollTo(0,0);
   }catch(e){if(sequence!==savedOpenSequence)return;clearResults();$('emptyState').hidden=true;$('failurePanel').hidden=false;$('failureMessage').textContent=e.message;setBusy(false);}
 }
-
-// Method B is the internal (incognito-only) path: choosing it turns incognito on and locks it.
-$('methodChoice').addEventListener('change', () => {
-  if ($('methodChoice').value === 'layout') $('incognitoUpload').checked = true;
-  $('workflowHint').textContent = $('methodChoice').value === 'layout'
-    ? 'Tables, scanned pages (OCR) and X-marked rating forms are read. Photos and drawings are not interpreted.'
-    : 'Native-text PDFs only. Scanned and image-only findings may be missed.';
-  setBusy(busy);
-});

@@ -39,15 +39,13 @@
   <section class="controls" aria-label="Report upload">
     <div class="section-heading"><strong>PDF report</strong><button id="newRun" class="text-button">Clear</button></div>
     <select id="workflow" hidden aria-label="Report workflow"><option value="scoring">Method A</option></select>
-    <label class="method-choice" for="methodChoice">Extraction method
-      <select id="methodChoice" aria-describedby="methodChoiceHint"><option value="native">Method A · Native text</option><option value="layout">Method B · Layout-aware (internal)</option></select></label>
-    <p class="hint" id="methodChoiceHint">Method B reads tables row by row with their headers, OCRs scanned pages and reads X marks on rating forms. It runs as an incognito upload only.</p>
-    <label class="check-label"><input id="incognitoUpload" type="checkbox" aria-describedby="incognitoHint">Incognito upload</label>
-    <p class="hint" id="incognitoHint">Keep this report out of saved reports. Temporary files expire one hour after processing finishes. Report text still goes to the model provider.</p>
+    <label class="method-choice" for="storageMode">Store this report
+      <select id="storageMode" aria-describedby="storageHint"><option value="temporary" selected>Temporary run</option><option value="saved">Save to team library</option></select></label>
+    <p class="hint" id="storageHint">Only this browser can open a temporary run. Results expire one hour after processing finishes.</p>
     <label class="upload-zone" id="dropzone" for="fileInput">
       <span class="upload-symbol" aria-hidden="true">↥</span><strong>Choose a PDF report</strong>
       <span>Drop a PDF here · up to 50 MB</span>
-      <input id="fileInput" type="file" accept="application/pdf,.pdf">
+      <input id="fileInput" type="file" accept="application/pdf,.pdf" disabled>
     </label>
     <p id="workflowHint" class="hint">Native-text PDFs only. Scanned and image-only findings may be missed.</p>
     <div class="file-card" id="fileCard" hidden><span class="file-icon">PDF</span><div><strong id="filename"></strong><span id="fileMeta"></span></div><button id="removeFile" class="icon-button" aria-label="Remove selected file">×</button></div>
@@ -64,7 +62,7 @@
       <p id="methodDescription" class="hint">One extraction per text chunk. A clear baseline.</p>
     </fieldset>
     <label class="field-label" for="model">Model <button id="refreshModels" type="button" class="text-button" hidden>Refresh</button></label>
-    <select id="model" aria-label="Model" disabled><option value="deepseek/deepseek-v4.1-flash-1017">DeepSeek V4.1 Flash</option></select>
+    <select id="model" aria-label="Model"><option value="deepseek/deepseek-v4.1-flash-1017">DeepSeek V4.1 Flash 1017</option><option value="anthropic/claude-opus-5.5">Claude Opus 5.5</option></select>
     <button id="moreModels" type="button" class="text-button more-models" hidden>More models</button>
     </div></div>
     <details class="settings-details"><summary>Connection and run settings</summary>
@@ -82,14 +80,13 @@
       <p class="hint">The output schema still applies when you change the prompt.</p>
     </details>
     <details id="rubricDetails" class="settings-details"><summary>Scoring rubric <span>1–4 scale</span></summary><p class="hint">Grades require an applicable rule and supporting evidence.</p><pre id="rubricText" class="rubric-text"></pre></details>
-    <p id="miraPilotNotice" class="hint" hidden>Included in the Mira pilot. Up to $5 per report.</p>
     <div class="run-actions"><button id="extract" class="primary-button" disabled>Extract and grade defects <span>↗</span></button><button id="preview" class="secondary-button" disabled>Preview source · free</button></div>
     <p class="error" id="formError" role="alert" hidden></p>
-    <p class="privacy-note" id="privacyNote">Report text is sent to DeepSeek via OpenRouter. Grades are provisional; missing grades do not imply sound condition.</p>
+    <p class="privacy-note" id="privacyNote">Extraction sends report text to the selected model through OpenRouter. Grades are provisional.</p>
   </section>
 
-    <section id="privateNotice" class="result-banner" hidden aria-label="Incognito report">
-      <p>Incognito · Available only in this browser session. Temporary files expire one hour after processing finishes. Closing this tab does not delete them immediately. If you delete during processing, access ends now and files are removed when processing finishes.</p>
+    <section id="privateNotice" class="result-banner" hidden aria-label="Temporary report">
+      <p>Temporary run · Results are available in this browser for one hour after processing finishes.</p>
       <button id="deletePrivate" type="button" class="secondary-button">Delete now</button>
     </section>
     <section id="libraryPanel" class="library-panel" hidden aria-label="Saved report results">
@@ -118,7 +115,7 @@
       <div class="results-body"><div class="data-panel"><div class="table-actions"><label class="search-label"><span aria-hidden="true">⌕</span><input id="search" placeholder="Search fields, answers or evidence" aria-label="Search results"></label><a id="downloadTable" class="text-button">CSV ↓</a></div><div id="tableContent" role="tabpanel" aria-label="Selected report section"></div></div><aside class="evidence-panel" id="evidencePanel" aria-label="Source evidence"><div class="evidence-header"><span class="eyebrow">SOURCE EVIDENCE</span><button id="closeEvidence" class="icon-button" aria-label="Close source detail">×</button></div><div id="evidenceContent"><p class="muted">Select a record or evidence item to inspect its source page.</p></div></aside></div>
       <div class="result-footer"><span id="runId"></span><a id="downloadJson">Full evidence & run settings · JSON ↗</a></div>
     </section>
-    <section class="failure-panel" id="failurePanel" hidden><h3>This run needs attention.</h3><p id="failureMessage"></p><p>No request is automatically repeated. To try again, upload the PDF again.</p></section>
+    <section class="failure-panel" id="failurePanel" hidden><h3 id="failureTitle">Run failed</h3><p id="failureMessage"></p><p id="failureModel"></p></section>
   </main>
 </div>
 </body>

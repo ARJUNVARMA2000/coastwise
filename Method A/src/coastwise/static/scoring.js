@@ -72,7 +72,11 @@ function renderFourTableResult(job) {
     failed:'Grading failed. The extracted defects are ready to review.', legacy_ungraded:'Legacy extraction · ungraded.'}[r.grading_status]||'';
   $('resultBanner').className='result-banner'+(r.needs_review?' warning':'');$('resultBanner').hidden=false;
   if(preview)$('resultBanner').className='result-banner warning';
-  $('resultBanner').textContent=preview?'PREVIEW ONLY: nothing was extracted and there are no result files. This says nothing about defects in the report. To get results, upload the PDF if needed and click “Extract and grade defects”.':[
+  if (preview) {
+    $('workspaceTitle').textContent = 'Source preview';
+    setWorkspaceView('new');
+  }
+  $('resultBanner').textContent=preview?'Source preview · No model was called. Choose “Extract and grade defects” to process these pages.':[
     selected.length?`Selected findings pages ${selected.join(', ')} of ${r.coverage.pdf_pages}.`:'',
     r.extraction_status==='partial'?`Partial extraction.${failed.length?' Failed pages '+failed.join(', ')+'.':''}`:'',
     grading,

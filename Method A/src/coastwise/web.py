@@ -41,7 +41,7 @@ from .baseline import ASSETS, run_report, save_json, write_exports
 from .cloud import CloudStore, enqueue
 from .config import server_key
 from .engine import ExtractionEngine, RunConfig, parse_pages
-from .models import model_options
+from .models import FLASH, TEMPORARY_PROVIDERS, model_options
 from .pdf_tools import PDFTools
 from .provider import OpenRouter
 from .schema import DEFAULT_PROMPT, load_contract
@@ -64,7 +64,8 @@ FORM_POSTS = {"/login", "/client-setup", "/client-password", "/client-access/lin
 # Fixed run settings for client sessions. Method B also raises output, request and runtime limits itself
 # (method_b_layout.MAX_OUTPUT_TOKENS etc.). Both client billing modes use the same cost cap.
 CLIENT_RUN_SETTINGS = {"workflow": "scoring", "extraction_mode": "method_a_one_shot", "reader": "layout",
-                       "max_usd": 5.0, "max_output_tokens": 24000}
+                       "max_usd": 5.0, "reasoning_effort": "high",
+                       "max_output_tokens": method_a_one_shot.HIGH_REASONING_OUTPUT_TOKENS}
 
 
 def release_sources() -> set[str]:
@@ -499,24 +500,19 @@ def settings(request: Request):
             "has_server_key": not private_only and bool(server_key()),
             "billing_mode": "mira_pilot" if sponsored else "client" if private_only else "workspace",
             "own_key_required": private_only and not sponsored,
-            "default_model": "deepseek/deepseek-v4.1-flash-1017",
+            "default_model": FLASH,
             "default_provider": os.getenv("OPENROUTER_PROVIDER", ""),
             "hosted": auth.hosted() or bool(cloud_store()),
             "incognito_available": not bool(cloud_store()),
             "private_only": private_only,
-            "client_run_settings": client_run_settings(sponsored) if private_only else None,
+            "temporary_run_settings": CLIENT_RUN_SETTINGS,
+            "temporary_key_configured": bool(mira_pilot_key()),
+            "client_run_settings": CLIENT_RUN_SETTINGS if private_only else None,
             "max_upload_mb": upload_limit_mb(), "bulk_available": False}
 
 
 def mira_pilot_key() -> str:
     return os.getenv("MIRA_PILOT_OPENROUTER_API_KEY", "").strip()
-
-
-def client_run_settings(sponsored: bool) -> dict:
-    if sponsored:
-        return {**CLIENT_RUN_SETTINGS, "reasoning_effort": "high",
-                "max_output_tokens": method_a_one_shot.HIGH_REASONING_OUTPUT_TOKENS}
-    return CLIENT_RUN_SETTINGS
 
 
 def parse_run_config(options: dict):
@@ -543,7 +539,7 @@ async def models(expanded: bool = False):
 @app.post("/api/uploads")
 async def upload(request: Request, response: Response, file: Annotated[UploadFile, File()],
                  source_url: str = Form(""), source_notes: str = Form(""),
-                 reference_id: str = Form(""), incognito_upload: bool = Form(False)):
+                 reference_id: str = Form(""), incognito_upload: bool = Form(True)):
     if auth.private_only(request):
         # Client (Mira) sessions: every upload is incognito, whatever the form says.
         incognito_upload = True
@@ -615,32 +611,39 @@ async def start_run(job_id: str, request: Request, config: str = Form(...), api_
     upload_directory = job_path(job_id)
     store = cloud_store()
     private_only = auth.private_only(request)
-    pilot_key = mira_pilot_key() if private_only else ""
+    private = job_id in PRIVATE.entries
+    if private_only and not private:
+        raise HTTPException(403, "This sign-in can only run its own private uploads")
     try:
         options = json.loads(config)
-        if not isinstance(options, dict) or not isinstance(options.get("pages", ""), str):
+        if not isinstance(options, dict):
+            raise TypeError("Run settings must be an object")
+        selection = options.get("pages", "")
+        if selection != [] and not isinstance(selection, str):
             raise TypeError("Run settings must be an object with a PDF page-range string")
         upload_info = (store.get_json(job_id, "upload.json") if store else
                        json.loads((upload_directory / "upload.json").read_text()))
-        options["pages"] = parse_pages(options.get("pages", ""), upload_info["pages"])
-        if private_only:
-            # Client (Mira) runs: Method B with the server's fixed settings; only the page range is the client's.
-            options = {**client_run_settings(bool(pilot_key)), "pages": options["pages"]}
+        options["pages"] = [] if selection == [] else parse_pages(selection, upload_info["pages"])
+        if private:
+            model = options.get("model", JOBS[job_id].get("model", FLASH))
+            if not isinstance(model, str) or model not in TEMPORARY_PROVIDERS:
+                raise ValueError("Choose DeepSeek V4.1 Flash 1017 or Claude Opus 5.5 for a temporary run")
+            options = {**CLIENT_RUN_SETTINGS, "pages": options["pages"], "model": model,
+                       "provider": TEMPORARY_PROVIDERS[model]}
         elif options.get("reasoning_effort", "none") != "none":
             raise ValueError("Reasoning effort is fixed for this sign-in")
         run_config = parse_run_config(options)
         contract = None if isinstance(run_config, ScoringWebConfig) else load_contract(os.getenv("COASTWISE_CONTRACT") or None)
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(400, str(exc)) from exc
-    if private_only:
-        # Both client password mechanisms authenticate the same Mira role. Its keys stay in memory.
-        if store:
-            raise HTTPException(400, "Client runs require filesystem hosting")
-        if job_id not in PRIVATE.entries:
-            raise HTTPException(403, "This sign-in can only run its own private uploads")
-        key = "" if preview else pilot_key or api_key.strip()
+    if private:
+        key = "" if preview else mira_pilot_key()
+        if not preview and not key and private_only:
+            key = api_key.strip()
+            if not key:
+                raise HTTPException(400, "Enter your own OpenRouter API key under Connection and run settings")
         if not preview and not key:
-            raise HTTPException(400, "Enter your own OpenRouter API key under Connection and run settings")
+            raise HTTPException(400, "The temporary-run pilot key is missing. Ask the workspace owner to configure it.")
     else:
         if (store or auth.hosted()) and api_key.strip():
             raise HTTPException(400, "Hosted runs use the server API key; per-run keys are not saved in the queue")
@@ -650,17 +653,14 @@ async def start_run(job_id: str, request: Request, config: str = Form(...), api_
     if sum(j.get("status") == "running" for j in list(JOBS.values())) >= 2:
         raise HTTPException(429, "Two runs are already active. Wait for one to finish.")
     run_id = str(uuid.uuid4())
-    private = job_id in PRIVATE.entries
     method_b = getattr(run_config, "reader", "native") == "layout"
-    if not private and auth.private_only(request):
-        raise HTTPException(403, "This sign-in can only run its own private uploads")
     if not private and not preview and upload_info.get("sha256") in release_sources():
         # The shared library shows the newest saved run per PDF, so a test run would replace the release report.
-        raise HTTPException(409, "This PDF is a release report in the shared library. Run it as an incognito upload "
+        raise HTTPException(409, "This PDF is a release report in the shared library. Choose Temporary run "
                                  "so the release version stays on the site.")
     if method_b and not private:
         # Method B is the internal comparison path: its results never enter the saved Method A library.
-        raise HTTPException(400, "Method B runs only as an incognito upload")
+        raise HTTPException(400, "Choose Temporary run for Method B")
     if private:
         directory = PRIVATE.create(run_id, request.cookies.get(incognito.COOKIE), busy=True,
                                    group=PRIVATE.entries[job_id].group)
@@ -689,7 +689,7 @@ async def start_run(job_id: str, request: Request, config: str = Form(...), api_
     JOBS[run_id] = job
     if private:
         job["incognito"] = True
-        if not preview:
+        if not preview and JOBS[job_id]["status"] == "uploaded":
             PRIVATE.delete(job_id)
     job.update(status="queued" if store else "running", stage="Queued" if store else "Preparing pages", preview_only=preview)
     if store:
@@ -775,13 +775,16 @@ def execute_run(directory: Path, job: dict, run_config: RunConfig | ScoringWebCo
             if terminal != "complete" and not preview:
                 final_stage = f"{label} partial results — review coverage limitations"
             if terminal == "failed" and not preview:
-                final_stage = ("Extraction failed: nothing was extracted. This does not mean the report has no "
-                               f"defects. Reason: {job.get('failure_reason', 'unknown')}")[:400]
+                final_stage = "No pages were extracted"
+            elif not preview and job.get("findings_count") == 0:
+                final_stage = "No findings found"
             job.update(status="complete" if preview else terminal,
-                       stage="Preview only: nothing was extracted" if preview else final_stage,
+                       stage="Source preview" if preview else final_stage,
                        artifacts_ready_at=time.time())
         except (RuntimeError, ValueError, TypeError, OSError, KeyError) as exc:
             job.update(status="failed", stage=str(exc)[:400])
+            if job.get("extraction_mode") == "method_a_one_shot" and not preview and not job.get("processed_page_count"):
+                job.update(stage="No pages were extracted", failure_reason=str(exc)[:400], processed_page_count=0)
             # Exception text contains no request headers or credentials.
         finally:
             save_job(job)
@@ -806,6 +809,8 @@ def failure_reason(result: dict) -> str:
     """Why a run extracted nothing, in one line for the person who started it."""
     if result.get("failures"):
         return result["failures"][0]["message"]
+    if skipped := result.get("layout", {}).get("ocr_skipped"):
+        return f"No readable text in the selected pages. OCR on page {skipped[0]['page']}: {skipped[0]['reason']}."
     return next((x for x in result.get("limitations", []) if "No model call was made" in x),
                 "No part of the report was processed.")
 
@@ -824,17 +829,17 @@ async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringW
     client = None if preview else method_a_one_shot.make_client(config, key)
     runtime = (max(run_config.max_runtime_seconds, method_b_layout.MAX_RUNTIME_SECONDS)
                if run_config.reader == "layout" else run_config.max_runtime_seconds)
-    selected = tuple(run_config.pages or ())
-    if set(selected) == set(range(1, job["pages"] + 1)):
-        selected = ()
     try:
         result = await method_a_one_shot.run_report(
             directory / "source.pdf", job["id"], directory / "four_table", config,
             client=client, preview=preview, progress=progress,
             max_runtime_seconds=runtime, source_name=job.get("filename"),
-            body_pages=selected)
+            body_pages=run_config.pages)
         if result["input_sha256"] != job["source_sha256"]:
             raise ValueError("The saved PDF differs from the uploaded source")
+        job["processed_page_count"] = len(result["coverage"]["processed_pages"])
+        job["model_returned"] = result["metrics"]["model_returned"]
+        job["reasoning_effort"] = config.reasoning_effort
         tables = method_a_one_shot.to_tables(result)
         public = extraction_workspace.upload_tables(tables, result, job["id"])
         # A preview or a failed run extracted nothing. Header-only tables would read as "no defects", so none are made.
@@ -863,8 +868,8 @@ async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringW
         save_json(directory / "metrics.json", metrics)
         job.update(runtime_seconds=metrics["runtime_seconds"], needs_review=summary["needs_review"],
                    extraction_status=summary["extraction_status"], grading_status=summary["grading_status"],
-                   result_status="failed" if result["status"] == "failed" else
-                   "complete" if result["coverage"].get("complete") else "partial")
+                   findings_count=len(public["defects"]),
+                   result_status=result["status"])
         if result["status"] == "failed":
             job["failure_reason"] = failure_reason(result)
         return ["result.json", "metrics.json", *(FOUR_TABLE_FILES if extracted else [])]

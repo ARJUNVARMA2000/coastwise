@@ -244,6 +244,14 @@ function renderInspection(tab) {
     <p class="x-date">Inspection date ${reported(i.inspection_date) ? esc(i.inspection_date) : 'not captured'}
       ${chips(i.inspection_date_src, i.inspection_id, 'inspection_date')}</p></div>
     ${downloadLinks(i.inspection_id)}</div>
+    ${Array.isArray(manifest.processed_pages) ? `<div class="x-coverage">
+      <strong>${defects.length === 0 ? 'No findings found' : 'Extraction results'}</strong>
+      <span>${manifest.coverage === 'partial' ? 'Partial extraction · ' : ''}${manifest.processed_pages.length} ${manifest.processed_pages.length === 1 ? 'page' : 'pages'} processed (PDF ${esc(ranges(manifest.processed_pages))}).
+      ${manifest.missed_pages?.length ? 'Pages without complete extraction ' + esc(ranges(manifest.missed_pages)) + '.' : ''}
+      ${manifest.partially_processed_pages?.length ? 'Partially processed pages ' + esc(ranges(manifest.partially_processed_pages)) + '.' : ''}
+      ${manifest.failed_pages ? 'Failed chunks on PDF pages ' + esc(manifest.failed_pages) + '.' : ''}</span>
+      ${manifest.body_coverage_gaps?.length ? '<span>' + esc(manifest.body_coverage_gaps[0].message) + '</span>' : ''}
+      <span>Model returned · ${esc(manifest.model_returned?.join(', ') || 'Unreported')} · ${esc(manifest.reasoning_effort)} reasoning</span></div>` : ''}
     <p class="message" id="x-route-error" role="alert" hidden></p>
     <details class="x-report-facts"><summary>Report details</summary>
       ${coverageNotice(i, manifest)}
@@ -605,11 +613,11 @@ $('x-search').oninput = renderSide;
   try {
     if (privateRun) {
       $('x-private').hidden = false;
-      document.querySelector('h1').textContent = 'Incognito results';
+      document.querySelector('h1').textContent = 'Temporary run results';
       const job = await getJson(`/api/runs/${encodeURIComponent(privateRun)}`);
       document.querySelector('.cw-context').textContent = `${job.method === 'B' ? 'Method B · Layout-aware' : 'Method A'} · Private session`;
       if (job.method === 'B') document.title = 'Coastwise · Method B private results';
-      $('x-private-expiry').textContent = `Incognito · Temporary files expire ${new Date(job.expires_at * 1000).toLocaleString()}.`;
+      $('x-private-expiry').textContent = `Temporary files expire ${new Date(job.expires_at * 1000).toLocaleString()}.`;
       document.querySelector('.snapshot a').href = scopedUrl('/api/extraction/download?scope=method_a_one_shot');
       $('x-private-delete').onclick = async () => {
         try {
