@@ -230,3 +230,75 @@ def test_full_explicit_page_selection_retains_full_report_coverage(tmp_path):
 ])
 def test_measurement_value_and_unit_cannot_be_borrowed_from_other_readings(value, unit, text):
     assert not ma.measurement_in(value, unit, text)
+
+
+CELL = "intermediate cell adjacent to Cell F-1, steel sheet pile cellular cofferdam"
+CELL_TEXT = ("West Bulkhead native inspection report.\n"
+             "Additional deterioration is present along the steel cellular cofferdams, which includes one hole in "
+             "the West Bulkhead with exposed fill.\n"
+             "Install a steel patch plate over the approximate 6 inch diameter hole observed at the intermediate "
+             "cell adjacent to Cell F-1.\n"
+             "Hole through splash zone repair and steel sheet pile cell with exposed fill at intermediate cell "
+             "adjacent to Cell F-1.")
+
+
+def cell_payload(context_quote="Hole through splash zone repair and steel sheet pile cell with exposed fill at "
+                               "intermediate cell adjacent to Cell F-1."):
+    answer = payload(component=CELL)
+    answer["evidence"] = [
+        {"id": "e1", "page": 1, "quote": context_quote},
+        {"id": "e2", "page": 1, "quote": "one hole in the West Bulkhead with exposed fill"},
+        {"id": "e3", "page": 1, "quote": "6 inch diameter hole observed at the intermediate cell adjacent to Cell F-1"}]
+    answer["contexts"][0].update(structure="West Bulkhead", component=CELL, material="steel")
+    answer["defects"][0].update(kind="perforation/hole", location="West Bulkhead, intermediate cell adjacent to Cell F-1",
+                                finding="Approximately 6 inch diameter hole with exposed fill.",
+                                evidence=["e2", "e3"], grade_evidence=["e1", "e2", "e3"])
+    return answer
+
+
+def test_described_component_binds_by_member_kind_and_identity(tmp_path):
+    """A component name the model wrote in its own words still grades when the report names the same member
+    (a cell) and its identity (Cell F-1); a supporting quote naming no member does not block it."""
+    result, _ = run(tmp_path, cell_payload(), text=CELL_TEXT)
+    assessment = result["defects"][0]["assessment"]
+    assert assessment["grade"] == 4, assessment["reason"]
+    assert assessment["rule_id"] == "steel.perforation"
+
+
+def test_described_component_never_binds_another_cell(tmp_path):
+    answer = cell_payload()
+    text = CELL_TEXT.replace("hole observed at the intermediate cell adjacent to Cell F-1",
+                             "hole observed at the intermediate cell adjacent to Cell F-11")
+    answer["evidence"][2]["quote"] = "6 inch diameter hole observed at the intermediate cell adjacent to Cell F-11"
+    result, _ = run(tmp_path, answer, text=text)
+    assert result["defects"][0]["assessment"]["grade"] is None
+
+
+@pytest.mark.parametrize("context_quote", [
+    "A steel handrail runs along the intermediate cell adjacent to Cell F-1.",
+    "Coating covers the intermediate cell adjacent to Cell F-1, steel brackets and wales.",
+])
+def test_steel_near_a_member_is_not_the_members_material(tmp_path, context_quote):
+    answer = cell_payload(context_quote)
+    answer["evidence"][1]["quote"] = "6 inch diameter hole observed at the intermediate cell adjacent to Cell F-1"
+    answer["evidence"] = [answer["evidence"][0], answer["evidence"][2]]
+    answer["defects"][0].update(evidence=["e3"], grade_evidence=["e1", "e3"])
+    text = ("West Bulkhead native inspection report.\n" + context_quote + "\nInstall a patch plate over the "
+            "approximate 6 inch diameter hole observed at the intermediate cell adjacent to Cell F-1.")
+    result, _ = run(tmp_path, answer, text=text)
+    assert result["defects"][0]["assessment"]["grade"] is None
+
+
+@pytest.mark.parametrize("clause, found", [
+    ("one hole in the West Bulkhead with exposed fill", True),
+    ("an isolated hole within the intermediate cell adjacent to Cell F-1", True),
+    ("the approximate 6 inch diameter hole observed at the cell", True),
+    ("Hole through splash zone repair and steel sheet pile cell", True),
+    ("bolt holes in the steel plate", False),
+    ("weep holes in the bulkhead", False),
+    ("a possible hole in the sheet pile", False),
+    ("holes in the timber deck", False),
+])
+def test_perforation_wording(clause, found):
+    from coastwise import method_a_rules as rules
+    assert bool(rules.positive_clause(clause, rules.PERFORATION)) is found

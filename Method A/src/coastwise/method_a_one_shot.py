@@ -252,35 +252,89 @@ def _fold(text):
     return normalized(text).casefold()
 
 
+# Structural member nouns. A component name the model writes ("intermediate cell adjacent to Cell F-1,
+# steel sheet pile cellular cofferdam") rarely occurs word for word in the report, so binding also accepts
+# text that names the same kind of member and the same member identity, never a different one.
+MEMBERS = ("sheet pile", "pile cap", "pile", "cell", "cofferdam", "bulkhead", "seawall", "wall", "deck", "slab",
+           "beam", "girder", "stringer", "joist", "plank", "panel", "fender", "wale", "waler", "whaler", "chock",
+           "bollard", "cleat", "bracket", "brace", "bracing", "tie rod", "tie-rod", "tieback", "tie-back", "anchor",
+           "column", "abutment", "curb", "revetment", "encasement", "jacket", "dolphin", "bent", "cap")
+WORD_ID = r"\b([a-z]{1,5})\s*#?\s*(\d+[a-z]?)\b"
+QUALIFIERS = (r"(?:sheet|structural|reinforced|precast|prestressed|treated|cellular|pipe|cylindrical|"
+              r"round|square|octagonal|encased|coated|epoxy[- ]coated|galvanized|concrete)")
+CODE_ID = r"(?<![\w-])(?:[a-z]{1,2}-?\d+[a-z]?|\d+-[a-z]{1,2})(?![\w-])"
+
+
+def _members(component: str) -> list[str]:
+    return [m for m in MEMBERS if re.search(r"(?<!\w)" + re.escape(m) + r"(?:s|es)?(?!\w)", component)]
+
+
+def _code_family(code: str) -> str:
+    """Shape of a code identity: 'f-1' -> 'a-0', '71-g' -> '0-a', 'p6' -> 'a0'."""
+    return re.sub(r"\d+", "0", re.sub(r"[a-z]+", "a", code))
+
+
+def _conflicts(component: str, quote: str) -> bool:
+    """True when the text names another member of a numbering family the component belongs to.
+    In particular P6 must never borrow P66's damage or material."""
+    component, text = _fold(component), _fold(quote)
+    for prefix, number in re.findall(WORD_ID, component):
+        mentioned = set(re.findall(r"(?<!\w)" + re.escape(prefix) + r"\s*#?\s*(\d+[a-z]?)(?!\w)", text))
+        if mentioned - {n for p, n in re.findall(WORD_ID, component) if p == prefix}:
+            return True
+    codes = set(re.findall(CODE_ID, component))
+    families = {_code_family(c) for c in codes}
+    return any(_code_family(c) in families and c not in codes for c in re.findall(CODE_ID, text))
+
+
 def _owns(component: str, quote: str) -> bool:
-    """Conservative explicit member binding, not a layout or similarity inference."""
+    """Conservative explicit member binding, not a layout or similarity inference.
+    Either the component name occurs verbatim, or the text names one of its member kinds (pile, cell,
+    cofferdam ...) and, when the component carries an identity (Pile P6, Cell F-1, Pier 2), that identity."""
     component = _fold(component)
     text = _fold(quote)
     if not component or component in {"nr", "unknown", "component"}:
         return False
-    if not re.search(r"(?<!\w)" + re.escape(component) + r"(?!\w)", text):
+    if _conflicts(component, text):
         return False
-    # A broad passage naming other members in the same numbering family is ambiguous.
-    # In particular P6 must never borrow P66's damage or material.
-    identities = re.findall(r"\b([a-z]{1,5})\s*#?\s*(\d+[a-z]?)\b", component)
-    for prefix, number in identities:
-        mentioned = set(re.findall(r"(?<!\w)" + re.escape(prefix) + r"\s*#?\s*(\d+[a-z]?)(?!\w)", text))
-        if mentioned - {number}:
-            return False
-    return True
+    if re.search(r"(?<!\w)" + re.escape(component) + r"(?!\w)", text):
+        return True
+    members = _members(component)
+    if not members or not any(re.search(r"(?<!\w)" + re.escape(m) + r"(?:s|es)?(?!\w)", text) for m in members):
+        return False
+    identities = [r"(?<!\w)" + re.escape(p) + r"\s*#?\s*" + re.escape(n) + r"(?!\w)"
+                  for p, n in re.findall(WORD_ID, component)]
+    identities += [r"(?<![\w-])" + re.escape(c) + r"(?![\w-])" for c in re.findall(CODE_ID, component)]
+    return not identities or any(re.search(i, text) for i in identities)
+
+
+def _sentence(e: dict) -> str:
+    """The quote widened to the whole source sentence(s) it sits in, from its own verified native paragraph."""
+    quote, paragraph = normalized(e["quote"]), normalized(e.get("paragraph_text") or "")
+    start = paragraph.find(quote) if quote else -1
+    if start < 0:
+        return quote
+    end = start + len(quote)
+    left = max((m.end() for m in re.finditer(r"[.!?]\s+(?=[A-Z\[(])", paragraph[:start])), default=0)
+    right = re.search(r"[.!?](?=\s+[A-Z\[(]|$)", paragraph[end:])
+    return paragraph[left:end + right.end()] if right else paragraph[left:]
 
 
 def _material_owned(component: str, material: str, quote: str) -> bool:
-    """Require an explicit material/member phrase, not two words anywhere in a passage."""
-    name, substance = re.escape(_fold(component)), re.escape(material)
+    """Require an explicit material/member phrase in a clause that binds the member, not two words anywhere."""
+    full = re.escape(_fold(component))
+    name = "(?:" + "|".join([full] + [re.escape(m) + r"(?:s|es)?" for m in _members(_fold(component))]) + ")"
+    substance = re.escape(material)
     for clause in re.split(r";|(?<=[.!?])\s+(?=[A-Z])", normalized(quote)):
         text = _fold(clause)
         if not _owns(component, clause) or re.search(r"\b(?:not|no|without|possible|possibly|may|might)\b", text):
             continue
-        before = rf"(?<!\w){substance}\s+(?:(?:sheet|structural|reinforced|precast|treated)\s+){{0,2}}{name}(?!\w)"
-        after = (rf"(?<!\w){name}\s*(?:[|:,=-]\s*|(?:is|are|was|were|material is|material:)\s+"
+        before = rf"(?<!\w){substance}\s+(?:{QUALIFIERS}\s+){{0,2}}{name}(?!\w)"
+        # "<member> is/are (made of) steel"; the bare-punctuation form ("Pile P6: steel") only for the full name,
+        # so "piles, steel brackets" never makes the piles steel.
+        after = (rf"(?<!\w)(?:{full}\s*[|:,=-]\s*|{name}\s+(?:is|are|was|were|material is|material:)\s+"
                  rf"(?:(?:made|constructed)\s+(?:of|from)\s+)?(?:a\s+|an\s+|the\s+)?|"
-                 rf"(?:made|constructed)\s+(?:of|from)\s+){substance}(?!\w)")
+                 rf"{name}\s+(?:made|constructed)\s+(?:of|from)\s+){substance}(?!\w)")
         if re.search(before, text) or re.search(after, text):
             return True
     return False
@@ -292,11 +346,13 @@ def _assessment(defect, context, evidence):
     material = _fold(context["material"])
     component = context["component"]
     material_support = [e for e in [*finding, *source_context]
-                        if material and _material_owned(component, material, e["quote"])]
-    finding_owned = bool(finding) and all(
-        _owns(component, e["quote"]) or any(
+                        if material and _material_owned(component, material, _sentence(e))]
+    # At least one finding quotation must bind the member; none may name a different member. Supporting
+    # quotations that name no member at all ("one hole in the West Bulkhead") neither bind nor block.
+    finding_owned = bool(finding) and not any(_conflicts(component, _sentence(e)) for e in finding) and any(
+        _owns(component, _sentence(e)) or any(
             s["page"] == e["page"] and s["paragraph"] == e["paragraph"]
-            and _owns(component, s["quote"] + " " + e["quote"]) for s in material_support)
+            and _owns(component, _sentence(s) + " " + _sentence(e)) for s in material_support)
         for e in finding)
     reason = ""
     if not finding or not any(e["primary"] for e in finding):

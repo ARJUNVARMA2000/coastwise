@@ -26,7 +26,10 @@ RULES = {
 }
 THICKNESS_LOSS = (r"\b(?:(?:(?:nominal|wall|substrate)\s+)?thickness\s+loss"
                   r"|loss of (?:(?:nominal|wall|substrate)\s+)?thickness)\b")
-PERFORATION = r"\b(?:hole(?:s)?\s+(?:in|through)\s+(?:the\s+)?(?:steel|sheet|web|wall|plate)\b|perforat\w*\b)"
+PERFORATION = (r"\b(?:hole(?:s)?\s+(?:in|through|within)\s+(?:the\s+|a\s+|an\s+)?(?:[\w-]+\s+){0,4}?"
+               r"(?:steel|sheet|web|wall|plate|flange|piles?|cells?|cofferdams?|bulkheads?|seawalls?)\b"
+               r"|\d+(?:\.\d+)?\s*(?:-\s*)?(?:inch(?:es)?|in\.|\"|″)\s+(?:diameter\s+)?holes?\b"
+               r"|perforat\w*\b)")
 UNCONFIRMED = (r"\b(?:no|not|without|possible|possibly|suspect\w*|potential\w*|if|may|might|could|"
                r"designed?|drill\w*|proposed?|planned?|weep|drainage|bolt holes?|or)\b")
 INCHES = {"in", "in.", "inch", "inches", '"'}
