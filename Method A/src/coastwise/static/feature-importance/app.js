@@ -1,10 +1,13 @@
 // Render the defect-level analysis of the Method B rows as inline SVG.
-// Data: defect_importance.json, built by scripts/analyze_defect_importance.py from method-b/data.json.
+// Data: defect_importance.json, built by scripts/analyze_defect_importance.py from method-b/data.json, or the
+// result of a live run on one Method B dataset (live-results.js, POST /api/analysis/feature-importance).
+// Both have the same shape; state.live holds the live run's job, or null for the published analysis.
 "use strict";
 
 const DATA_URL = "./defect_importance.json";
 const LEVELS = [1, 2, 3, 4];
-const state = { data: null, report: null, model: "all", feature: null };
+const PUBLISHED_RESAMPLES = 200;
+const state = { data: null, report: null, model: "all", feature: null, live: null };
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (v, d = 2) => (v === null || v === undefined || Number.isNaN(v) ? "—" : Number(v).toFixed(d));
@@ -56,15 +59,17 @@ function renderHeader() {
   const r = state.report, d = state.data;
   const excluded = r.n_rows - r.n_analyzed;
   const waiting = d.withheld.map((w) => `${esc(w.name)} (${esc(w.status)})`).join(", ");
-  $("scopeNote").innerHTML = `${esc(r.title)} · ${esc(r.firm || "firm not recorded")}, ${esc(r.edition)}. Each report is analyzed on its own.`
+  const origin = r.live ? "Method B run on this site" : esc(r.firm || "firm not recorded");
+  $("scopeNote").innerHTML = `${esc(r.title)} · ${origin}, ${esc(r.edition)}. Each report is analyzed on its own.`
+    + (state.live ? ` Live run: ${d.settings.bootstrap} resamples instead of the ${PUBLISHED_RESAMPLES} behind the published reports, so intervals and rank stability are rougher.` : "")
     + (waiting ? ` Not yet included: ${waiting}.` : "");
-  $("generated").textContent = `Method B rows generated ${d.source.generated} · analysis generated ${d.generated_utc}`;
+  $("generated").textContent = `${r.live ? "Rows extracted by a Method B run on this site" : `Method B rows generated ${d.source.generated}`} · analysis generated ${d.generated_utc}${state.live ? " (live run)" : ""}`;
   $("notes").hidden = !r.notes.length;
   $("analysis-notes").hidden = !r.notes.length;
   $("notes").innerHTML = `<ul>${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
   $("totals").innerHTML = [
     [r.n_analyzed, "defects analyzed"], [r.n_elements, "piles and other elements"],
-    [r.n_groups, "bents held out together"], [excluded, "rows excluded"],
+    [r.n_groups, r.live ? "bents or elements held out together" : "bents held out together"], [excluded, "rows excluded"],
   ].map(([v, l]) => `<div><strong>${count(v)}</strong><span>${l}</span></div>`).join("");
 }
 
@@ -105,7 +110,7 @@ function renderModelCheck() {
       : "The fields explain part of the severity rating within this report. Treat the rankings as descriptive of this structure.";
   $("modelCheck").innerHTML = `<div class="model-check">${cell("all", "All features")}${cell("without_defect_type", "Without defect type")}</div>
     <p class="verdict">${verdict}</p>
-    <details class="cw-details"><summary>How the model is checked</summary><p>A random forest predicts each defect's severity after training on other bents only. Error is the mean absolute difference over five held-out folds of the ${count(m.all.n_groups)} bents, compared with always predicting the median.</p></details>`;
+    <details class="cw-details"><summary>How the model is checked</summary><p>A random forest predicts each defect's severity after training on other bents only. Error is the mean absolute difference over ${Math.min(5, m.all.n_groups)} held-out folds of the ${count(m.all.n_groups)} ${state.report.live ? "bents or elements" : "bents"}, compared with always predicting the median.</p></details>`;
 }
 
 function renderImportance() {
@@ -120,14 +125,17 @@ function renderImportance() {
   rows.forEach((r, i) => {
     const y0 = top + i * rowH, cy = y0 + rowH / 2;
     const features = r.features.map((k) => featureMeta(k).label).join(", ");
+    // A small live dataset can leave no resample with enough held-out rows: then there is no rank stability.
+    const stable = r.median_rank !== null && r.median_rank !== undefined;
     const tipHtml = `<b>${esc(r.group)}</b>${esc(features)}<br>Error increase when shuffled: ${signed(r.mae_increase, 3)} points<br>`
-      + `Median rank ${fmt(r.median_rank, 0)} (10–90%: ${fmt(r.rank_p10, 0)}–${fmt(r.rank_p90, 0)})<br>In the top 3 in ${Math.round(100 * r.top3_share)}% of resamples`;
+      + (stable ? `Median rank ${fmt(r.median_rank, 0)} (10–90%: ${fmt(r.rank_p10, 0)}–${fmt(r.rank_p90, 0)})<br>In the top 3 in ${Math.round(100 * r.top3_share)}% of resamples`
+        : "Rank stability not available: too few rows to resample");
     body += `<g class="row" ${tip(tipHtml)} tabindex="0">
       <rect class="hit" x="0" y="${y0 + 2}" width="${W}" height="${rowH - 4}" rx="4"/>
       <text class="label" x="${labelW - 14}" y="${cy + 4}" text-anchor="end">${esc(r.group)}</text>
       ${hbar(x(0), x(r.mae_increase), cy - 8, 16, r.mae_increase > 0 ? "mark" : "mark-muted")}
       <text class="value" x="${x(Math.max(0, r.mae_increase)) + 8}" y="${cy + 4}">${signed(r.mae_increase, 3)}</text>
-      <text x="${W - rankW + 10}" y="${cy + 4}">#${fmt(r.median_rank, 0)} · top 3 in ${Math.round(100 * r.top3_share)}%</text></g>`;
+      <text x="${W - rankW + 10}" y="${cy + 4}">${stable ? `#${fmt(r.median_rank, 0)} · top 3 in ${Math.round(100 * r.top3_share)}%` : "not available"}</text></g>`;
   });
   body += `<line class="zero" x1="${x(0)}" x2="${x(0)}" y1="${top - 4}" y2="${H - 26}"/>`;
   body += `<text class="axis-title" x="${(labelW + W - rankW - 60) / 2}" y="${H - 6}" text-anchor="middle">Increase in held-out error when the group is shuffled (severity points)</text>`;
@@ -203,9 +211,11 @@ function renderDetail() {
 
 function renderTables() {
   const r = state.report;
-  $("rowsIntro").textContent = `${count(r.n_analyzed)} of the ${count(r.n_rows)} Method B rows for ${r.name} carry one of the inspector's severity codes (MN, MD, MJ, SV) and are analyzed.`;
+  $("rowsIntro").textContent = r.live
+    ? `${count(r.n_analyzed)} of the ${count(r.n_rows)} rows this Method B run extracted from ${r.name} carry a grade and are analyzed: the inspector's severity code where a row has one, otherwise the project damage grade.`
+    : `${count(r.n_analyzed)} of the ${count(r.n_rows)} Method B rows for ${r.name} carry one of the inspector's severity codes (MN, MD, MJ, SV) and are analyzed.`;
   $("rowsTable").innerHTML = "<tr><th>Rows</th><th>Count</th><th>Examples of what was recorded</th></tr>"
-    + `<tr><td>Analyzed</td><td class="numeric">${count(r.n_analyzed)}</td><td>MN, MD, MJ, SV</td></tr>`
+    + `<tr><td>Analyzed</td><td class="numeric">${count(r.n_analyzed)}</td><td>${r.live ? "MN, MD, MJ, SV, or project grade 1 to 4" : "MN, MD, MJ, SV"}</td></tr>`
     + r.excluded.map((e) => `<tr><td>Excluded: ${esc(e.reason)}</td><td class="numeric">${count(e.n)}</td><td>${esc(e.examples.join(", ") || "—")}</td></tr>`).join("");
   $("featureTable").innerHTML = "<tr><th>Feature</th><th>Group</th><th>Kind</th><th>Filled</th><th>How it was coded</th></tr>"
     + r.features.map((f) => `<tr><td>${esc(f.label)}<br><code>${esc(f.key)}</code></td><td>${esc(f.group)}</td><td>${esc(f.kind)}</td>
@@ -219,7 +229,7 @@ function renderAll() {
 
 function selectReport(key) {
   state.report = state.data.reports.find((r) => r.key === key) || state.data.reports[0];
-  try { localStorage.setItem("cw-feature-importance-report", state.report.key); } catch (e) { /* storage blocked */ }
+  if (!state.live) { try { localStorage.setItem("cw-feature-importance-report", state.report.key); } catch (e) { /* storage blocked */ } }
   document.querySelectorAll("[data-report]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.report === state.report.key)));
   const select = $("featureSelect");
   select.innerHTML = state.report.features.map((f) => `<option value="${esc(f.key)}">${esc(f.label)}</option>`).join("");
@@ -230,27 +240,51 @@ function selectReport(key) {
   renderAll();
 }
 
-async function init() {
-  try {
-    const response = await fetch(DATA_URL, { cache: "no-store" });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    state.data = await response.json();
-    if (!state.data.reports?.length) throw new Error("No analyzed reports in defect_importance.json yet.");
-  } catch (error) {
-    $("loadError").hidden = false;
-    $("loadError").textContent = `Could not load the published analysis (${error.message}). Refresh the page to try again.`;
-    return;
-  }
-  $("reportButtons").innerHTML = state.data.reports.map((r) => `<button type="button" data-report="${esc(r.key)}" aria-pressed="false">${esc(r.name)}</button>`).join("");
+// Show one analysis document: the published reports, or the single report of a live run.
+function load(data, live) {
+  state.data = data; state.live = live || null; state.feature = null; state.model = "all";
+  document.querySelectorAll("[data-model]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.model === "all")));
+  $("loadError").hidden = true;
+  $("reportLabel").textContent = live ? "Dataset" : "Report";
+  $("reportButtons").innerHTML = data.reports.map((r) => `<button type="button" data-report="${esc(r.key)}" aria-pressed="false">${esc(r.name)}</button>`).join("");
   document.querySelectorAll("[data-report]").forEach((b) => b.addEventListener("click", () => { state.feature = null; selectReport(b.dataset.report); }));
+  let start = "";
+  if (!live) { try { start = localStorage.getItem("cw-feature-importance-report") || ""; } catch (e) { start = ""; } }
+  selectReport(start);
+}
+
+async function init() {
+  let published = null;
   $("featureSelect").addEventListener("change", (e) => { state.feature = e.target.value; renderAll(); });
   document.querySelectorAll("[data-model]").forEach((button) => button.addEventListener("click", () => {
+    if (!state.report) return;
     state.model = button.dataset.model;
     document.querySelectorAll("[data-model]").forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
     renderAll();
   }));
-  let start = "";
-  try { start = localStorage.getItem("cw-feature-importance-report") || ""; } catch (e) { start = ""; }
-  selectReport(start);
+  const showPublished = () => {
+    if (published) { load(published, null); return; }
+    $("loadError").hidden = false;
+    $("loadError").textContent = "Could not load the published analysis. Refresh the page to try again; a live run still works.";
+  };
+  // "Run results for this report": the same analysis, run now on a dataset Method B has extracted.
+  if (window.CoastwiseLive) {
+    window.CoastwiseLive.mount({
+      host: $("liveBar"), kind: "feature-importance", noun: "feature importance analysis",
+      published: "Showing the reports analyzed in advance. Run the analysis now on any dataset Method B has extracted, including your own temporary runs.",
+      onResult: (result, job) => { load(result, job); window.scrollTo({ top: 0 }); },
+      onReset: showPublished,
+    });
+  }
+  try {
+    const response = await fetch(DATA_URL, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    published = await response.json();
+    if (!published.reports?.length) throw new Error("No analyzed reports in defect_importance.json yet.");
+  } catch (error) {
+    published = null;
+  }
+  // A live run linked from a results page may already be showing; the published analysis must not replace it.
+  if (!state.live) showPublished();
 }
 init();

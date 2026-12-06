@@ -181,3 +181,43 @@ body.cw-upload .workspace { width: 100%; padding: 0; min-height: 0; }
   .cw-stage a { padding: 4px 0; }
   .cw-flow .cw-upload-link { grid-column: 1 / -1; justify-self: start; margin-left: 0; }
 }
+
+/* Live results on the Model pages: run the page's analysis now on a chosen Method B dataset (live-results.js). */
+.cw-live { margin: 0 0 20px; }
+.cw-live-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 14px 16px; background: var(--paper); border: 1px solid var(--line); border-left: 4px solid #8aa8b6; border-radius: 6px; }
+.cw-live-bar.is-live { border-left-color: var(--teal); background: #f1f8fa; }
+.cw-live-text { flex: 1 1 340px; min-width: 0; display: grid; gap: 2px; }
+.cw-live-text strong { font: 600 15px/1.4 var(--body); color: var(--navy); overflow-wrap: anywhere; }
+.cw-live-text span { font: 13px/1.5 var(--body); color: var(--muted); }
+.cw-app .cw-live button { min-height: 40px; padding: 9px 16px; border-radius: 4px; border: 1px solid #8aa8b6; background: #fff; color: var(--navy); font: 600 14px/1.2 var(--body); cursor: pointer; }
+.cw-app .cw-live button:hover { background: var(--mist); }
+.cw-app .cw-live .cw-live-run, .cw-app .cw-live .cw-live-go { background: var(--teal); border-color: var(--teal); color: #fff; }
+.cw-app .cw-live .cw-live-run:hover, .cw-app .cw-live .cw-live-go:hover { background: #0f6677; border-color: #0f6677; }
+.cw-app .cw-live button:disabled { opacity: 0.55; cursor: not-allowed; }
+.cw-live-alert, .cw-live-dialog-error { margin: 10px 0 0; padding: 12px 16px; border: 1px solid #e3b5b5; border-radius: 6px; background: #fdf3f3; color: #8a1f1f; font: 14px/1.5 var(--body); }
+.cw-live-dialog { width: min(540px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--navy); box-shadow: 0 16px 48px rgba(22, 52, 68, 0.28); }
+.cw-live-dialog::backdrop { background: rgba(22, 52, 68, 0.45); }
+.cw-live-dialog h2 { margin: 0 0 8px; font: 600 20px/1.3 var(--body); letter-spacing: 0; text-transform: none; color: var(--navy); }
+.cw-live-intro, .cw-live-detail, .cw-live-hint { margin: 0 0 14px; font: 14px/1.5 var(--body); color: var(--muted); }
+.cw-live-detail { margin-top: 8px; font-size: 13px; }
+.cw-live-hint a { color: #0c6678; }
+.cw-live-label { display: block; margin: 0 0 6px; font: 600 13px/1.4 var(--body); color: var(--navy); }
+.cw-app .cw-live .cw-live-select { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid #8aa8b6; border-radius: 4px; background: #fff; color: var(--navy); font: 14px var(--body); }
+.cw-live-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.cw-live-overlay { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; padding: 16px; background: rgba(22, 52, 68, 0.45); }
+.cw-live-panel { display: grid; justify-items: center; gap: 8px; width: min(420px, 100%); padding: 28px 24px 22px; border-radius: 8px; background: #fff; color: var(--navy); text-align: center; box-shadow: 0 16px 48px rgba(22, 52, 68, 0.28); }
+.cw-live-spinner { width: 46px; height: 46px; margin-bottom: 6px; border: 4px solid #d5e6eb; border-top-color: var(--teal); border-radius: 50%; animation: cw-live-spin 0.9s linear infinite; }
+@keyframes cw-live-spin { to { transform: rotate(360deg); } }
+.cw-live-title { font: 600 17px/1.3 var(--body); }
+.cw-live-dataset { font: 14px/1.4 var(--body); overflow-wrap: anywhere; }
+.cw-live-stage { min-height: 20px; font: 13px/1.5 var(--body); color: var(--muted); }
+.cw-live-progress { width: 100%; height: 6px; accent-color: var(--teal); }
+.cw-live-elapsed { font: 12px/1.4 var(--utility); color: var(--muted); }
+.cw-app .cw-live .cw-live-stop { min-height: 36px; margin-top: 8px; padding: 6px 12px; font-size: 13px; font-weight: 500; }
+@media (max-width: 720px) {
+  .cw-app .cw-live .cw-live-bar button { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* The wheel stops turning; the stage line and the seconds counter still show the run is alive. */
+  .cw-live-spinner { border-top-color: #d5e6eb; border-right-color: var(--teal); }
+}

@@ -6,6 +6,7 @@
 <title>Feature importance · Coastwise</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="/coastwise.css">
+<script src="/live-results.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body class="cw-app cw-analysis">
@@ -34,6 +35,7 @@
     </div>
   </div>
 
+  <section id="liveBar" class="cw-live" aria-label="Run results for a Method B dataset"></section>
   <div id="loadError" class="error" role="alert" hidden></div>
   <p class="cw-note" id="scopeNote"></p>
   <details id="analysis-notes" class="cw-details" hidden><summary>Analysis limitations</summary><div id="notes" class="result-banner warning" hidden></div></details>
@@ -101,7 +103,7 @@
     <div class="table-wrap"><table id="featureTable" class="report-ledger"></table></div>
   </details>
 
-  <details id="analysis-provenance" class="cw-details"><summary>Analysis provenance</summary><p>Computed by <code>scripts/analyze_defect_importance.py</code> from the published Method B rows; no model calls. Each report is analyzed separately and never pooled.</p><p id="generated"></p><p>The earlier <a href="report-level.html">report-level analysis of October 29</a> (25 scored reports, Method A rubric score) is kept unchanged.</p></details>
+  <details id="analysis-provenance" class="cw-details"><summary>Analysis provenance</summary><p>The published reports are computed by <code>scripts/analyze_defect_importance.py</code> from the published Method B rows; no model calls. Each report is analyzed separately and never pooled. A live run uses the same analysis on the chosen Method B dataset, with fewer resamples so it finishes while you wait.</p><p id="generated"></p><p>The earlier <a href="report-level.html">report-level analysis of October 29</a> (25 scored reports, Method A rubric score) is kept unchanged.</p></details>
 </main>
 <div id="tooltip" class="tooltip" role="status" hidden></div>
 </body>

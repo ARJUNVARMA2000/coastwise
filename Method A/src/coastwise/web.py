@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -17,7 +18,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlencode
 
 import pymupdf
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
@@ -32,6 +33,7 @@ from . import (
     four_table,
     full_schema,
     incognito,
+    live_analysis,
     method_a_evidence,
     method_a_exports,
     method_a_one_shot,
@@ -76,6 +78,7 @@ def release_sources() -> set[str]:
 JOBS: dict[str, dict] = {}
 TASKS: set = set()
 PRIVATE = incognito.PrivateRuns(on_remove=lambda identity: JOBS.pop(identity, None))
+ANALYSIS = live_analysis.Manager()  # forecast / feature importance runs started from the Model pages
 _STORE = None
 _CATALOG = {"time": 0, "data": []}
 @asynccontextmanager
@@ -87,6 +90,8 @@ async def lifespan(app):
         while True:
             await asyncio.sleep(30)
             PRIVATE.sweep()
+            # Results derived from a temporary run go when the run goes.
+            ANALYSIS.sweep(private_run_alive)
 
     cleaner = asyncio.create_task(clean_private_runs())
     dispatcher = None
@@ -99,6 +104,7 @@ async def lifespan(app):
         cleaner.cancel()
         with suppress(asyncio.CancelledError):
             await cleaner
+        ANALYSIS.close()
         if dispatcher:
             dispatcher.cancel()
             with suppress(asyncio.CancelledError):
@@ -112,6 +118,11 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Coastwise inspection workbench", lifespan=lifespan)
+
+
+def private_run_alive(run_id: str) -> bool:
+    entry = PRIVATE.entries.get(run_id)
+    return bool(entry and not entry.deleted)
 
 
 def cloud_store():
@@ -1095,6 +1106,89 @@ def page_image(job_id: str, number: int):
         raise HTTPException(404, "Page not found") from exc
     finally:
         pdf.close()
+
+
+# ---------------------------------------------------------------- live results on the Model pages
+# "Run results for this report": the Feature importance and Forecast pages can run their analysis now on
+# any dataset Method B has extracted: a published Method B report, or a temporary Method B run made in
+# this browser. See live_analysis.py for how a run executes.
+
+
+def session_owner(request: Request) -> str | None:
+    token = request.cookies.get(incognito.COOKIE)
+    return incognito.owner_digest(token) if token else None
+
+
+@app.get("/api/analysis/datasets")
+def analysis_datasets(request: Request):
+    owner = session_owner(request)
+    now = time.time()
+    runs = []
+    for run_id, entry in list(PRIVATE.entries.items()):
+        job = JOBS.get(run_id)
+        if (not owner or not hmac.compare_digest(entry.owner, owner) or entry.deleted or entry.busy
+                or entry.expires_at <= now or not live_analysis.usable_run(job)):
+            continue
+        found = job.get("findings_count")
+        runs.append({"id": "run:" + run_id, "group": "temporary", "label": job["filename"],
+                     "detail": ("defect rows not counted" if found is None else f"{found:,} defect rows")
+                               + " · temporary Method B run",
+                     "defects": found, "available": True, "reason": "", "expires_at": entry.expires_at,
+                     "finished_at": job.get("artifacts_ready_at") or job.get("created_at")})
+    runs.sort(key=lambda r: -(r["finished_at"] or 0))
+    return {"datasets": [*runs, *live_analysis.published_datasets()]}
+
+
+@app.post("/api/analysis/{kind}")
+def start_analysis(kind: str, request: Request, body: Annotated[dict, Body()]):
+    if kind not in live_analysis.KINDS:
+        raise HTTPException(404, "Analysis not found")
+    dataset = body.get("dataset")
+    if not isinstance(dataset, str):
+        raise HTTPException(400, "Choose a Method B dataset")
+    source, _, key = dataset.partition(":")
+    owner = run_id = None
+    if source == "published":
+        data, reason = live_analysis.published_dataset(key)
+        if data is None:
+            raise HTTPException(409 if reason else 404, f"This dataset cannot be analyzed here: {reason}." if reason
+                                else "Dataset not found")
+        label, payload = data["reports"][0]["title"], {"dataset": data}
+    elif source == "run" and request_is_uuid(key):
+        run_id, owner = key, session_owner(request)
+        PRIVATE.acquire(run_id, request.cookies.get(incognito.COOKIE))  # 404 unless this browser owns the run
+        try:
+            run = JOBS.get(run_id)
+            if not live_analysis.usable_run(run) or PRIVATE.entries[run_id].busy:
+                raise HTTPException(409, "This run has no finished Method B result tables")
+            tables = extraction_workspace.combined(PRIVATE.root, [run])
+            label = run["filename"]
+            payload = {"run": live_analysis.run_payload(tables, run_id=run_id, filename=label)}
+        finally:
+            PRIVATE.release(run_id)
+    else:
+        raise HTTPException(404, "Dataset not found")
+    try:
+        job = ANALYSIS.start(kind, dataset, label, payload, owner=owner, run_id=run_id)
+    except live_analysis.Busy as exc:
+        raise HTTPException(429, str(exc)) from exc
+    return job.public()
+
+
+@app.get("/api/analysis/jobs/{job_id}")
+def analysis_job(job_id: str, request: Request):
+    job = ANALYSIS.get(job_id)
+    if job is None:
+        raise HTTPException(404, "These results are no longer available. Run them again.")
+    if job.run_id:
+        # A temporary run's results belong to the browser that uploaded it, for as long as the run exists.
+        owner = session_owner(request)
+        if not owner or not hmac.compare_digest(job.owner or "", owner):
+            raise HTTPException(404, "These results are no longer available. Run them again.")
+        if not private_run_alive(job.run_id):
+            ANALYSIS.drop(job_id)
+            raise HTTPException(404, "The temporary run behind these results has expired or was deleted.")
+    return job.public(with_result=True)
 
 
 STATIC = Path(__file__).with_name("static")

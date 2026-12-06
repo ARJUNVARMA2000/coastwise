@@ -618,6 +618,13 @@ $('x-search').oninput = renderSide;
       document.querySelector('.cw-context').textContent = `${job.method === 'B' ? 'Method B · Layout-aware' : 'Method A'} · Private session`;
       if (job.method === 'B') document.title = 'Coastwise · Method B private results';
       $('x-private-expiry').textContent = `Temporary files expire ${new Date(job.expires_at * 1000).toLocaleString()}.`;
+      if (job.method === 'B' && ['complete', 'partial'].includes(job.status) && !job.preview_only) {
+        // The Model pages can run on this run's rows for as long as the run exists.
+        const dataset = new URLSearchParams({dataset: 'run:' + privateRun});
+        $('x-private-importance').href = `/feature-importance/?${dataset}`;
+        $('x-private-forecast').href = `/forecast/?${dataset}`;
+        $('x-private-model').hidden = false;
+      }
       document.querySelector('.snapshot a').href = scopedUrl('/api/extraction/download?scope=method_a_one_shot');
       $('x-private-delete').onclick = async () => {
         try {

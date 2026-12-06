@@ -16,6 +16,11 @@ dependencies = [
   "itsdangerous>=2.2.0",
   "google-cloud-storage>=3.17.1",
   "google-cloud-tasks>=2.26.0",
+  # Live Feature importance and Forecast runs (live_analysis.py); loaded only in their child process.
+  "numpy>=1.26",
+  "pandas>=2.1",
+  "scipy>=1.11",
+  "scikit-learn>=1.4",
 ]
 
 [project.scripts]
@@ -37,7 +42,7 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests/test_empty_runs.py", "tests/test_incognito.py", "tests/test_library_admin.py", "tests/test_client_role.py", "tests/test_method_b.py", "tests/test_method_a_one_shot.py", "tests/test_method_a_one_shot_web.py",
              "tests/test_latest_only_workspace.py", "tests/test_method_a_release.py",
-             "tests/test_review_pages.py",
+             "tests/test_review_pages.py", "tests/test_live_analysis.py",
              "tests/test_dsny_batch.py",
              "tests/test_dsny_recovery.py"]
 

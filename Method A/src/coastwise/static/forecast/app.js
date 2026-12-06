@@ -1,8 +1,10 @@
-/* Area priority scores and deterioration forecast UI. Reads window.FORECAST_DATA (written by `python -m forecasting build`). */
-(function () {
+/* Area priority scores and deterioration forecast UI.
+   renderForecast(D, live) draws one forecast document into #page-body. D is window.FORECAST_DATA (the published
+   structures, written by scripts/build_forecast.py) or the result of a live run on one Method B dataset
+   (live-results.js, POST /api/analysis/forecast); both have the same shape. `live` is that run's job, or null.
+   The block at the end of this file resets #page-body before every draw, so listeners never pile up. */
+function renderForecast(D, live) {
   "use strict";
-  const D = window.FORECAST_DATA;
-  if (!D) { document.body.innerHTML = "<p style='padding:24px'>forecast_data.js is missing. Run <code>python -m forecasting build</code> first.</p>"; return; }
 
   const $ = (sel, root) => (root || document).querySelector(sel);
   const el = (tag, attrs, children) => {
@@ -50,7 +52,9 @@
   // inspection) or the earlier Method A library (model-assigned grades, repeat inspections).
   const RS = D.rates_source;
   const num = n => Number(n).toLocaleString("en-US");
-  $("#source-line").textContent = `${T.assets} structures · ${T.reports} inspection reports · ${num(T.current_defects)} current defects · built ${D.generated_at.slice(0, 16).replace("T", " ")} UTC`;
+  $("#source-line").textContent = live
+    ? `Live run on ${live.label} · ${num(T.current_defects)} graded defect rows · computed ${D.generated_at.slice(0, 16).replace("T", " ")} UTC`
+    : `${T.assets} structures · ${T.reports} inspection reports · ${num(T.current_defects)} current defects · built ${D.generated_at.slice(0, 16).replace("T", " ")} UTC`;
   $("#eyebrow").textContent = "Defects rolled up into areas of the structure";
   const SOURCE_TEXT = {
     method_b: {
@@ -58,6 +62,13 @@
       links: "The same element and defect class seen in consecutive reports. This report holds one inspection, so there are none here; the training pairs come from other structures.",
       notice: `This report holds one inspection, so deterioration rates cannot be fitted on it. The rates were fitted on ${T.fit_pairs} linked pairs from ${RS.assets_with_repeat_inspections} other structures and are applied here unchanged. Read the repair years as a what-if under those rates, not as a calibrated forecast for this pier.`,
       defects: year => `Every Method B defect row with a severity code from the ${year} inspection.`,
+    },
+    // A Method B run made on this site: graded by the inspector's code where a row has one, else the project grade.
+    method_b_live: {
+      timeline: "Grade of every graded defect row this Method B run extracted",
+      links: "The same element and defect class seen in consecutive reports. This run holds one inspection, so there are none here; the training pairs come from other structures.",
+      notice: `This run holds one inspection, so deterioration rates cannot be fitted on it. The rates were fitted on ${T.fit_pairs} linked pairs from ${RS.assets_with_repeat_inspections} other structures and are applied here unchanged. Read the repair years as a what-if under those rates, not as a calibrated forecast for this structure. The rows are a draft extraction; how each was graded is in the method notes.`,
+      defects: year => `Every graded defect row this Method B run extracted (inspection year ${year}).`,
     },
     method_a: {
       timeline: "Method A's model-assigned damage grade for every extracted defect, per report",
@@ -703,4 +714,25 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
   }
   select.value = ordered[0].key;
   renderAsset(select.value);
+}
+
+/* Draw the published forecast, and let "Run results for this report" replace it with a live run. */
+(function () {
+  "use strict";
+  const body = document.getElementById("page-body");
+  const pristine = body.innerHTML;
+  const published = window.FORECAST_DATA;
+  const draw = (data, live) => { body.innerHTML = pristine; renderForecast(data, live); };
+  const showPublished = () => {
+    if (published) draw(published, null);
+    else body.innerHTML = "<p style='padding:24px'>The published forecast data is missing. Rebuild it with <code>uv run scripts/build_forecast.py</code>. A live run still works.</p>";
+  };
+  showPublished();
+  if (!window.CoastwiseLive) return;
+  window.CoastwiseLive.mount({
+    host: document.getElementById("live-bar"), kind: "forecast", noun: "forecast",
+    published: `Showing the ${published ? published.assets.length : 0} structures forecast in advance. Run the forecast now on any dataset Method B has extracted, including your own temporary runs.`,
+    onResult: (result, job) => { draw(result, job); window.scrollTo({ top: 0 }); },
+    onReset: showPublished,
+  });
 })();

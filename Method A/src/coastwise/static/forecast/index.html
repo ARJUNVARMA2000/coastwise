@@ -21,6 +21,8 @@
   </div>
 </header>
 <main id="main" class="page viz-root">
+  <section id="live-bar" class="cw-live" aria-label="Run results for a Method B dataset"></section>
+  <div id="page-body">
   <header class="masthead">
     <div>
       <p class="eyebrow" id="eyebrow">Defects rolled up into areas of the structure</p>
@@ -280,10 +282,12 @@
   </section>
 
   <footer class="muted small" id="footer"></footer>
-  <p class="muted small">Rates are fitted on <a href="training_pairs.csv" download>72 linked transitions (CSV)</a>. Built by <code>scripts/build_forecast.py</code>; the defect rows are on the <a href="/method-b/">Method B page</a>.</p>
+  <p class="muted small">Rates are fitted on <a href="training_pairs.csv" download>72 linked transitions (CSV)</a>. Built by <code>scripts/build_forecast.py</code>; the defect rows are on the <a href="/method-b/">Method B page</a>. A live run applies the same fitted rates to the chosen Method B dataset.</p>
+  </div>
 </main>
 <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
 <script src="forecast_data.js"></script>
+<script src="/live-results.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
