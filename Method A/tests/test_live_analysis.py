@@ -82,6 +82,8 @@ def test_live_forecast_of_one_inspection_applies_the_population_rates():
     assert asset["latest_inspection_year"] == 2021 and asset["coverage"]["years"] == [2021]
     # One inspection: nothing linked, no pair fitted on it; the saved training pairs supply the rates.
     assert not asset["tracks"] and asset["pairs_summary"]["fit_eligible"] == 0
+    # This is what the Forecast page reads to put its borrowed-rates warning above the results.
+    assert asset["coverage"]["multi_year_tracks"] == 0
     assert data["rates_source"]["kind"] == "training_pairs" and data["totals"]["fit_pairs"] > 20
     assert len(asset["current_defects"]) == 24 and data["source"]["skipped_total"] == 1
     assert sum(a["n_defects"] for a in asset["areas"]) == 24
@@ -279,3 +281,17 @@ def test_model_pages_offer_live_results(tmp_path, monkeypatch):
     assert "Run results for this report" in script and "/api/analysis/datasets" in script
     assert "cw-live-spinner" in (STATIC / "coastwise.css").read_text()
     assert "dataset: 'run:' + privateRun" in (STATIC / "extraction.js").read_text()
+
+
+def test_forecast_page_warns_when_a_run_borrows_its_rates():
+    script = (STATIC / "forecast" / "app.js").read_text()
+    live_text = script.split("method_b_live: {", 1)[1].split("method_a: {", 1)[0]
+    for sentence in ("Warning: this forecast uses deterioration rates learned from other structures",
+                     "Time forecasting learns deterioration rates from observing the same defect over time.",
+                     "For more accurate results, ",
+                     "this structure needs a second inspection from a different point in time."):
+        assert sentence in live_text, sentence
+    # Shown only while nothing of the structure has been seen in two inspections, as a warning, not a footnote.
+    assert "multi_year_tracks > 0" in script and '"notice-warning"' in script and '"alert"' in script
+    assert 'id="rates-notice"' in (STATIC / "forecast" / "index.html").read_text()
+    assert ".notice.notice-warning" in (STATIC / "forecast" / "style.css").read_text()

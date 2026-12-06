@@ -140,6 +140,12 @@ footer { margin-top: 12px; }
 
 /* Shown when the rates were fitted on a different dataset than the defects being forecast. */
 .notice{margin:0 0 16px;padding:12px 14px;border:1px solid var(--border,#e3d6b8);border-left:3px solid var(--status-warning,#b7791f);border-radius:6px;font-size:13px;line-height:1.5;max-width:110ch}
+/* A live run forecast on rates borrowed from other structures: said first, and hard to miss. */
+.notice.notice-warning{padding:16px 18px;border-color:#e0b354;border-left:6px solid #b7791f;background:#fff7e0;color:#3d2c05;font-size:15px}
+.notice-warning .notice-title{display:block;margin:0 0 6px;font-size:17px;line-height:1.35}
+.notice-warning p{margin:0 0 6px}
+.notice-warning p:last-child{margin-bottom:0}
+.notice-warning .notice-detail{font-size:13px;color:#5c4a1c}
 
 /* Area priority scores */
 #areas-card .eyebrow, .card-head .eyebrow { font-size: 11px; margin-bottom: 2px; }

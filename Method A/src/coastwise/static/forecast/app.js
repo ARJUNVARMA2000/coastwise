@@ -67,7 +67,13 @@ function renderForecast(D, live) {
     method_b_live: {
       timeline: "Grade of every graded defect row this Method B run extracted",
       links: "The same element and defect class seen in consecutive reports. This run holds one inspection, so there are none here; the training pairs come from other structures.",
-      notice: `This run holds one inspection, so deterioration rates cannot be fitted on it. The rates were fitted on ${T.fit_pairs} linked pairs from ${RS.assets_with_repeat_inspections} other structures and are applied here unchanged. Read the repair years as a what-if under those rates, not as a calibrated forecast for this structure. The rows are a draft extraction; how each was graded is in the method notes.`,
+      // Shown as a warning block while nothing of this structure has been seen at two points in time.
+      warning: {
+        title: "Warning: this forecast uses deterioration rates learned from other structures",
+        body: `Time forecasting learns deterioration rates from observing the same defect over time. This run holds one inspection, so it uses rates learned from ${RS.assets_with_repeat_inspections} other structures (${T.fit_pairs} linked pairs) and applies them unchanged.`,
+        advice: ["For more accurate results, ", "this structure needs a second inspection from a different point in time."],
+      },
+      notice: "Read the repair years as a what-if under those rates, not as a calibrated forecast for this structure. The rows are a draft extraction; how each was graded is in the method notes.",
       defects: year => `Every graded defect row this Method B run extracted (inspection year ${year}).`,
     },
     method_a: {
@@ -679,8 +685,19 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
     const text = SOURCE_TEXT[asset.source] || SOURCE_TEXT.method_b;
     $("#timeline-sub").textContent = text.timeline;
     $("#links-sub").textContent = text.links;
-    $("#rates-notice").hidden = false;
-    $("#rates-notice").textContent = text.notice;
+    const notice = $("#rates-notice");
+    // No element of this structure seen in two inspections: its rates are borrowed, and the page says so first.
+    const borrowed = !((asset.coverage || {}).multi_year_tracks > 0);
+    const warning = borrowed ? text.warning : null;
+    notice.hidden = false;
+    notice.classList.toggle("notice-warning", Boolean(warning));
+    notice.setAttribute("role", warning ? "alert" : "note");
+    if (warning) notice.replaceChildren(
+      el("strong", { class: "notice-title", text: warning.title }),
+      el("p", { text: warning.body }),
+      el("p", {}, [el("strong", { text: warning.advice[0] }), warning.advice[1]]),
+      el("p", { class: "notice-detail", text: text.notice }));
+    else notice.textContent = text.notice;
     $("#human-block").hidden = asset.source !== "method_a";
     $("#asset-title").textContent = asset.name;
     const years = (asset.coverage && asset.coverage.years) || [];
