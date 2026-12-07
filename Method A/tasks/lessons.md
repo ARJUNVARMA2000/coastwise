@@ -1,5 +1,9 @@
 # Project lessons
 
+## December 7, 2026 — Coastwise OCR scope
+
+For the December resource increase, retain the existing PDF reader and OCR behavior. Treat changes to how scanned engineering drawings are read as a separate decision from memory and chunk-size settings.
+
 ## 2026-11-16 — Use the user's budget, not an invented run deadline
 
 The user corrects the DSNY batch: “No deadline run everything.” A spending ceiling does not authorize a wall-clock cutoff. Run the authorized inputs to terminal results under the $30 shared ledger, with no overall or per-report elapsed-time limit. Preserve completed outputs and all billed/unknown reservations. If an imposed cutoff interrupts requests, disclose it and finish only failed ranges; do not repeat accepted chunks. Smaller native-text recovery chunks may be needed for provider output-limit failures, with the same high-reasoning model/prompt/schema and explicit lineage/settings records.

@@ -66,7 +66,7 @@ FORM_POSTS = {"/login", "/client-setup", "/client-password", "/client-access/lin
 # Fixed run settings for client sessions. Method B also raises output, request and runtime limits itself
 # (method_b_layout.MAX_OUTPUT_TOKENS etc.). Both client billing modes use the same cost cap.
 CLIENT_RUN_SETTINGS = {"workflow": "scoring", "extraction_mode": "method_a_one_shot", "reader": "layout",
-                       "max_usd": 5.0, "reasoning_effort": "high",
+                       "max_usd": 5.0, "reasoning_effort": "high", "chunk_chars": ScoringWebConfig.chunk_chars,
                        "max_output_tokens": method_a_one_shot.HIGH_REASONING_OUTPUT_TOKENS}
 
 
@@ -503,7 +503,7 @@ def settings(request: Request):
     return {"default_prompt": DEFAULT_PROMPT, "contract": load_contract(os.getenv("COASTWISE_CONTRACT") or None),
             "scoring_prompt": default_scoring_prompt(), "defect_prompt": defects.default_prompt(),
             "scoring_rubric": (ASSETS / "rubric.txt").read_text(),
-            "scoring_defaults": {"chunk_chars": 24000, "context_chars": 1500, "concurrency": 4,
+            "scoring_defaults": {"chunk_chars": ScoringWebConfig.chunk_chars, "context_chars": 1500, "concurrency": 4,
                                  "max_output_tokens": 12000, "max_usd": 2.0, "max_requests": 100,
                                  "extraction_mode": "method_a_one_shot"},
             "full_schema_defaults": {"chunk_chars": 1000000, "max_output_tokens": 32000,

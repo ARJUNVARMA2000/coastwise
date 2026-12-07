@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 
 from .baseline import ASSETS, BaselineConfig
+from .config import DEFAULT_EXTRACTION_CHUNK_CHARS
 from .models import FLASH, TEMPORARY_PROVIDERS
 
 SCORING_FILES = ["assessment.json", "assessments.csv", "components.csv", "evidence.csv", "citations.csv",
@@ -15,7 +16,7 @@ def default_scoring_prompt() -> str:
 @dataclass
 class ScoringWebConfig(BaselineConfig):
     model: str = FLASH
-    chunk_chars: int = 24000
+    chunk_chars: int = DEFAULT_EXTRACTION_CHUNK_CHARS
     max_output_tokens: int = 12000
     workflow: str = "scoring"
     pages: list[int] | None = None

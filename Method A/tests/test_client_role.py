@@ -341,7 +341,7 @@ def test_client_runs_are_locked_to_method_b_with_fixed_settings(signed, monkeypa
     assert job["method"] == "B" and job["status"] in {"complete", "partial"}
     config = seen[-1]
     assert config.reader == "layout" and config.max_output_tokens == 48000 and config.max_usd == 5.0
-    assert config.chunk_chars == 24000 and config.reasoning_effort == "high"
+    assert config.chunk_chars == 48000 and config.reasoning_effort == "high"
     # The team sign-in keeps its own choices.
     team = login(TEAM)
     assert team.get("/api/settings").json()["client_run_settings"] is None

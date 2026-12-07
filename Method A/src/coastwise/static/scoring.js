@@ -19,7 +19,7 @@ function updateWorkflow(saveDraft=true) {
   ['extractionModeControl','fullSchemaControl','methodControls','repairControl','ocrControl','requestControls'].forEach(id=>$(id).hidden=true);
   $('scoringChunkControl').hidden=false;$('rubricDetails').hidden=false;document.querySelector('.prompt-details').hidden=true;
   $('maxTokens').max='64000';$('maxTokens').value=d?.tokens||12000;$('maxUsd').value=d?.usd||1;
-  $('maxRequests').value=100;$('chunkChars').value=d?.chars||24000;
+  $('maxRequests').value=100;$('chunkChars').value=d?.chars||settings.scoring_defaults.chunk_chars;
   $('systemPrompt').value=settings.scoring_prompt;$('promptBadge').textContent='Default';
   $('extract').innerHTML='Extract and grade defects <span>↗</span>';
   $('workflowHint').textContent='Native-text PDFs only. Scanned and image-only findings may be missed.';

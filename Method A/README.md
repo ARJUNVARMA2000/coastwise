@@ -52,7 +52,7 @@ Temporary uploads use Method B and belong to the uploading browser session. Resu
 
 The results show which pages were processed and which model the provider returned. **No pages were extracted** means that no selected page completed extraction. The failed run shows the known cause and has no findings downloads. **No findings found** includes the processed page count. Partial results identify coverage gaps.
 
-On the single-process Railway service, configure `MIRA_PILOT_OPENROUTER_API_KEY` with the existing dedicated OpenRouter key limited to $25 total with no reset. Both temporary model choices share this key, a $5 per-report cap, 24,000 characters per input chunk and up to 48,000 output tokens per call. The server requires high reasoning on initial and follow-up calls. A missing or exhausted pilot key surfaces an error. Existing private-only credentials continue to work. Temporary reports use local session storage and require filesystem hosting. Report text goes to the selected provider during extraction.
+On the single-process Railway service, configure `MIRA_PILOT_OPENROUTER_API_KEY` with the existing dedicated OpenRouter key limited to $25 total with no reset. Both temporary model choices share this key, a $5 per-report cap, 48,000 characters per input chunk and up to 48,000 output tokens per call. The server requires high reasoning on initial and follow-up calls. A missing or exhausted pilot key surfaces an error. Existing private-only credentials continue to work. Temporary reports use local session storage and require filesystem hosting. Report text goes to the selected provider during extraction.
 
 ## Run locally
 

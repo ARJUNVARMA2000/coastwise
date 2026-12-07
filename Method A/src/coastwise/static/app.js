@@ -51,7 +51,7 @@ function configureStorage() {
   $('provider').value = temporary ? ($('model').value === METHOD_A_MODEL ? '' : 'anthropic') : settings.default_provider;
   $('maxUsd').value = temporary ? fixed.max_usd : 1;
   $('maxTokens').value = temporary ? fixed.max_output_tokens : settings.scoring_defaults.max_output_tokens;
-  $('chunkChars').value = settings.scoring_defaults.chunk_chars;
+  $('chunkChars').value = temporary ? fixed.chunk_chars : settings.scoring_defaults.chunk_chars;
   if (!temporary) $('model').value = METHOD_A_MODEL;
   setBusy(busy);
 }

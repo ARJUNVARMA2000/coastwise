@@ -75,11 +75,12 @@ def test_one_shot_defaults_and_home_offer_the_direct_workflow(tmp_path, monkeypa
     setup_web(tmp_path, monkeypatch)
     config = ScoringWebConfig()
     assert config.extraction_mode == "method_a_one_shot" and config.model == MODEL
-    assert config.chunk_chars == 24000 and config.max_output_tokens == 12000
+    assert config.chunk_chars == 48000 and config.max_output_tokens == 12000
     client = TestClient(web.app)
     page = client.get("/")
     assert page.status_code == 200 and "extraction.js" in page.text
     settings = client.get("/api/settings").json()
+    assert settings["scoring_defaults"]["chunk_chars"] == settings["temporary_run_settings"]["chunk_chars"] == 48000
     assert settings["default_model"] == MODEL
 
 

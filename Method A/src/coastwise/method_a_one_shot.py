@@ -22,7 +22,7 @@ from jsonschema import Draft202012Validator
 from . import four_table as ft
 from . import method_a_rules as rules
 from .baseline import ASSETS, digest, save_json
-from .config import server_key
+from .config import DEFAULT_EXTRACTION_CHUNK_CHARS, server_key
 from .defects import array, enum, obj
 from .models import FLASH, OPUS
 from .provider import ModelError, OpenRouter, parse_completion
@@ -54,7 +54,7 @@ LAYOUT_LIMIT = ("Native text only: findings confined to scans, photographs, draw
 class OneShotConfig:
     model: str = FLASH
     provider: str = ""
-    chunk_chars: int = 24000
+    chunk_chars: int = DEFAULT_EXTRACTION_CHUNK_CHARS
     context_chars: int = 1500
     concurrency: int = 4
     max_output_tokens: int = 12000
