@@ -1,10 +1,11 @@
-"""Feature importance and forecast on demand, for one Method B dataset chosen on the website.
+"""Feature importance and forecast on demand, for one defect dataset chosen on the website.
 
-A dataset is either a published Method B report (static/method-b/data.json) or a temporary Method B run
-made in this browser. Each analysis runs in a short-lived child process (`python -m coastwise.live_analysis
-<kind>`): the web process never loads numpy, pandas or scikit-learn, the memory is returned when the run
-ends, and a run that takes too long can be stopped. The dataset goes to the child on standard input and
-the result comes back on standard output, so nothing about a temporary run is written to disk. Results
+A dataset is a published Method B report (static/method-b/data.json), a temporary Method B run made in
+this browser, or a saved report of the shared library (the reports the Method A page lists). Each analysis
+runs in a short-lived child process (`python -m coastwise.live_analysis <kind>`): the web process never
+loads numpy, pandas or scikit-learn, the memory is returned when the run ends, and a run that takes too
+long can be stopped. The dataset goes to the child on standard input and the result comes back on
+standard output, so nothing about a temporary run is written to disk. Results
 are held in memory only and are dropped with the run they came from.
 
 This module is imported by the web application, so it uses the standard library only; the analysis
@@ -33,6 +34,9 @@ MAX_ACTIVE = 2          # the service has one shared CPU
 TIMEOUT_SECONDS = 240
 RESULT_TTL = 3600       # the lifetime of a temporary run after processing
 MIN_VISIBLE_STAGE = "Starting the analysis"
+# Graded defect rows an analysis needs before a saved report is offered for it. Feature importance: the same
+# number as defect_importance.MIN_ROWS, which this module cannot import (pandas stays out of the web process).
+MIN_GRADED = {"feature-importance": 30, "forecast": 1}
 SECRET_NAME = re.compile(r"KEY|SECRET|PASSWORD|TOKEN|CREDENTIAL", re.I)
 
 # --------------------------------------------------------------------------- published datasets
@@ -90,12 +94,16 @@ RUN_COLUMNS = {
     "component_observations": ("obs_id", "component_name", "material"),
     "measurements": ("defect_id", "property", "value", "unit", "value_number", "upper"),
     "inspections": ("inspection_id", "report_year"),
-    "manifest": ("report_year", "pdf_pages", "coverage"),
+    "manifest": ("report_year", "pdf_pages", "coverage", "method"),
 }
 INACTIVE = {"historical": "recorded as a past condition", "repaired": "recorded as repaired",
             "proposed": "proposed work, not an observed defect"}
 PROJECT_WORDS = {1: "Minor", 2: "Moderate", 3: "Advanced", 4: "Severe"}
 CODE = re.compile(r"\b(MN|MD|MJ|SV)\b")
+# The inspectors' own severity codes, exactly as forecasting.grade_for reads them (numpy keeps that module
+# out of the web process; a test holds the two copies together).
+SEVERITY_GRADE = {"MN": 1, "MD": 2, "MJ": 3, "SV": 4, "S": 4}
+SEVERITY_RE = re.compile(r"(MN|MD|MJ|SV|S)( \((Minor|Moderate|Major|Severe)\))?")
 INCHES = {"in", "in.", "inch", "inches", '"'}
 FEET = {"ft", "ft.", "foot", "feet", "lf", "'"}
 SQUARE_FEET = {"sq ft", "sq. ft.", "sq.ft.", "sqft", "sf", "ft2", "ft^2", "ft²", "square feet", "square foot"}
@@ -107,11 +115,66 @@ def usable_run(job: dict | None) -> bool:
                 and job.get("status") in {"complete", "partial"} and not job.get("preview_only"))
 
 
-def run_payload(tables: dict, *, run_id: str, filename: str) -> dict:
-    """The columns of a run's tables that the analyses read, as plain values for the child process."""
-    return {"run_id": run_id, "filename": filename,
+def run_payload(tables: dict, *, run_id: str, filename: str, title: str = "", saved: bool = False) -> dict:
+    """The columns of a run's tables that the analyses read, as plain values for the child process.
+
+    ``saved`` marks a report of the shared library, as opposed to a temporary run; ``title`` is the name to
+    show for it when that is not the file name.
+    """
+    return {"run_id": run_id, "filename": filename, "title": title, "saved": saved,
             "tables": {name: [{k: row.get(k) for k in columns} for row in tables.get(name, [])]
                        for name, columns in RUN_COLUMNS.items()}}
+
+
+def row_grade(defect: dict) -> tuple[int | None, str, str]:
+    """(grade 1-4, where the grade comes from, why the row is left out) for one extracted defect row.
+
+    The grade is the inspector's own severity code when the row has one (MN, MD, MJ, SV), otherwise the project
+    damage grade assigned during extraction. Rows the report describes as past, repaired or proposed, and rows
+    with neither grade, get none.
+    """
+    raw, status = _text(defect.get("severity")), defect.get("temporal_status") or "current"
+    if status in INACTIVE:
+        return None, "", INACTIVE[status]
+    if match := SEVERITY_RE.fullmatch(raw) or CODE.search(raw):
+        return SEVERITY_GRADE[match.group(1)], "code", ""
+    if defect.get("damage_grade") in (1, 2, 3, 4):
+        return int(defect["damage_grade"]), "project", ""
+    return None, "", "no inspector code and no project damage grade"
+
+
+def saved_datasets(reports: list[dict], defects: list[dict], kind: str = "") -> list[dict]:
+    """The shared library's saved reports as datasets, each with whether its rows can support ``kind``.
+
+    ``reports`` are the reports the Method A page lists (run_id, report_name, method) and ``defects`` the
+    library's defect rows.
+    A report is offered only when enough of its rows carry a grade, so the menu does not lead to a run that
+    can only fail; the reason is given otherwise.
+    """
+    rows, grades = Counter(), defaultdict(Counter)
+    for defect in defects:
+        rows[defect["run_id"]] += 1
+        if grade := row_grade(defect)[0]:
+            grades[defect["run_id"]][grade] += 1
+    need, out = MIN_GRADED.get(kind, 1), []
+    for report in reports:
+        run_id = report["run_id"]
+        total, graded = rows[run_id], sum(grades[run_id].values())
+        if not total:
+            reason = "no defect rows were extracted from it"
+        elif not graded:
+            reason = f"none of its {total:,} defect rows carries a severity grade"
+        elif graded < need:
+            reason = f"only {graded:,} of its {total:,} defect rows carry a severity grade ({need} are needed)"
+        elif kind == "feature-importance" and len(grades[run_id]) < 2:
+            reason = "every graded row has the same severity, so there is no difference to explain"
+        else:
+            reason = ""
+        out.append({"id": "saved:" + run_id, "group": "saved", "label": report["report_name"],
+                    "detail": f"{total:,} defect rows · {graded:,} with a severity grade"
+                              f" · saved Method {report.get('method') or 'A'} report",
+                    "defects": total, "graded": graded, "available": not reason, "reason": reason})
+    return out
 
 
 def _text(value) -> str:
@@ -154,11 +217,11 @@ def measurement_phrase(m: dict) -> str:
 
 
 def run_dataset(run: dict) -> dict:
-    """A website Method B run as a dataset in the Method B page's data.json shape (one row = one defect).
+    """A website run or saved report as a dataset in the Method B page's data.json shape (one row = one defect).
 
     Grade: the inspector's own severity code when the row has one (MN, MD, MJ, SV), otherwise the project
-    damage grade assigned during extraction (1-4). Rows with neither, and rows the report describes as
-    past, repaired or proposed, are kept in the dataset with the reason they are left out.
+    damage grade assigned during extraction (1-4), see ``row_grade``. Rows with neither, and rows the report
+    describes as past, repaired or proposed, are kept in the dataset with the reason they are left out.
     """
     from . import forecasting  # numpy; only ever imported in the child process
 
@@ -173,21 +236,10 @@ def run_dataset(run: dict) -> dict:
         obs = observations.get(d["obs_id"], {})
         location, finding, kind = _text(d.get("location")), _text(d.get("findings_text")), _text(d.get("defect_type"))
         element = _text(obs.get("component_name")) or location or "Element not named"
-        raw, status = _text(d.get("severity")), d.get("temporal_status") or "current"
-        grade, skip = None, ""
-        code = forecasting.grade_for(raw)
-        if code is None and (match := CODE.search(raw)):
-            code = forecasting.SEVERITY_GRADE[match.group(1)]
-        if status in INACTIVE:
-            skip = INACTIVE[status]
-        elif code is not None:
-            grade = code
-            basis["code"] += 1
-        elif d.get("damage_grade") in (1, 2, 3, 4):
-            grade = int(d["damage_grade"])
-            basis["project"] += 1
-        else:
-            skip = "no inspector code and no project damage grade"
+        raw = _text(d.get("severity"))
+        grade, source, skip = row_grade(d)
+        if grade:
+            basis[source] += 1
         defect_class = forecasting.classify_defect(kind)
         if defect_class == "other":
             defect_class = forecasting.classify_defect(finding)
@@ -212,8 +264,15 @@ def run_dataset(run: dict) -> dict:
              for y in re.findall(r"(?:19|20)\d{2}", str(row.get("report_year") or ""))]
     year = max(years) if years else datetime.now(timezone.utc).year
     manifest = (tables["manifest"] or [{}])[0]
-    name = Path(run["filename"]).stem or "Uploaded report"
+    name = run.get("title") or Path(run["filename"]).stem or "Uploaded report"
+    saved = bool(run.get("saved"))
+    origin = (f"saved Method {manifest.get('method') or 'A'} report on this site" if saved
+              else "Method B run on this site")
     notes = []
+    if saved:
+        notes.append(f"Rows are the saved extraction of this report ({manifest.get('coverage') or 'unrecorded'} "
+                     "coverage), as listed on the Method A page. Its coverage gaps and grading limitations are "
+                     "shown there and apply here.")
     if basis["code"] and basis["project"]:
         notes.append(f"Grades come from two places: {basis['code']} rows carry the inspector's own severity code "
                      f"(MN = 1, MD = 2, MJ = 3, SV = 4) and {basis['project']} rows have no such code, so they use the "
@@ -230,7 +289,7 @@ def run_dataset(run: dict) -> dict:
         notes.append(f"The run did not record an inspection year (none in the file name), so years here count "
                      f"from {year}, the year of this run.")
     return {
-        "kind": "run", "path": "Method B run on this site",
+        "kind": "run", "path": origin,
         "generated": datetime.now(timezone.utc).date().isoformat(),
         "reports": [{"key": key, "name": name, "title": name, "firm": None,
                      "edition": f"{year} inspection" if years else "inspection year not recorded",

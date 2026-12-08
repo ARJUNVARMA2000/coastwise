@@ -112,7 +112,7 @@ def feature(key, label, group, kind, how):
 
 
 feature("n_on_element", "Defects recorded on the same element", "Defects on the same element", "numeric",
-        "Number of Method B rows that share this row's element (pile, bollard, deck section). A table line that "
+        "Number of defect rows that share this row's element (pile, bollard, deck section). A table line that "
         "names two defects becomes two rows.")
 feature("batter_pile", "Batter pile", "Element kind", "binary", "Element name contains BAT or 'batter'.")
 feature("mooring_hardware", "Bollard or cleat", "Element kind", "binary", "Element name starts with Bollard or Cleat.")
@@ -375,8 +375,8 @@ def analyze(report: dict, rows: list[dict], settings: Settings, rng, progress=No
         "and testing.",
         "Defect type and severity are recorded side by side in the source tables. Use the 'Without defect type' "
         "variant to see what the remaining fields add.",
-        f"{int((pd.Series([r.get('rv', 'draft') for r in rows], dtype=object) == 'checked').sum())} of {len(rows)} Method B rows have been "
-        "checked against the PDF; the rest are draft.",
+        f"{int((pd.Series([r.get('rv', 'draft') for r in rows], dtype=object) == 'checked').sum())} of {len(rows)} "
+        f"{'extracted' if live else 'Method B'} rows have been checked against the PDF; the rest are draft.",
         "These are associations in the extracted rows, not causes of deterioration.",
     ]
     if live:
@@ -409,10 +409,10 @@ def analyze(report: dict, rows: list[dict], settings: Settings, rng, progress=No
 
 
 def analyze_dataset(dataset: dict, settings: Settings = LIVE, progress=None) -> dict:
-    """Analyze one Method B dataset now. Returns the document the page reads, holding that one report.
+    """Analyze one dataset now. Returns the document the page reads, holding that one report.
 
     ``dataset`` is ``{"reports": [report], "rows": [...]}`` in the Method B page's data.json shape: a published
-    report, or a website run converted by ``coastwise.live_analysis``.
+    report, or a website run or saved report converted by ``coastwise.live_analysis``.
     """
     report, rows = dataset["reports"][0], dataset["rows"]
     if not rows:
