@@ -1,10 +1,10 @@
 /* Live results on the Model pages (Feature importance, Forecast).
-   The person picks a dataset the site already holds: one of their temporary Method B runs in this browser,
-   a published Method B report or, on Feature importance, a saved report. The server runs the page's
-   analysis on it now (POST /api/analysis/<kind>), this script shows a loading wheel with the server's
-   progress, and the page redraws itself with the result. Nothing is stored in the browser.
-   Forecast picks in this script's "Run results for this report" dialog; Feature importance has its own
-   dataset menu and only uses the run, the wheel and the status bar (picker: false). */
+   The person picks a dataset the site already holds in the page's Dataset menu: one of their temporary
+   Method B runs in this browser, a published Method B report or, on Feature importance, a saved report.
+   The server runs the page's analysis on it now (POST /api/analysis/<kind>), this script shows a loading
+   wheel with the server's progress, and the page redraws itself with the result. Nothing is stored in the
+   browser. The menu belongs to the page; this script holds the run, the wheel, the status bar and, on
+   Forecast, the list of the person's temporary reports. */
 (function () {
   "use strict";
   const POLL_MS = 700;
@@ -27,42 +27,22 @@
     return data;
   }
 
-  // The datasets the dialog offers, in menu order. The server also lists saved reports (group "saved").
-  const GROUPS = [["temporary", "Your temporary Method B runs (this browser)"], ["published", "Published Method B datasets"]];
-
   /* options: host (element), kind ("forecast" | "feature-importance"), noun (how the page names its result),
-     published (sentence describing what the page shows by default), onResult(result, job), onReset(),
-     picker (false when the page has its own dataset menu: no dialog, no buttons, no run from the link),
-     onStop() (the person stopped waiting for a run).
+     published (sentence describing what the page shows by default), onResult(result, job),
+     onStop() (the person stopped waiting for a run), reports (element that lists the person's temporary
+     reports), onReset() (the temporary report on screen expired: show the default again) and
+     onDatasets(list) (the server's dataset list, each time this script reads it: when the page opens and
+     when the person returns to it).
      Returns run(id, label), which resolves to true once that result is showing; datasets(), every dataset
      the server lists for this analysis; showPublished(sentence), which sets the bar back to published; and
      clearAlert(), which removes the last failure message. */
   function mount(options) {
     const { host, kind, noun } = options;
-    const picker = options.picker !== false;
-    const uid = `cw-live-${kind}`;
     host.innerHTML = `
       <div class="cw-live-bar">
         <div class="cw-live-text"><strong></strong><span></span><a class="cw-findings-link" hidden>View extracted findings</a></div>
-        <button type="button" class="cw-live-reset" hidden>Back to published results</button>
-        <button type="button" class="cw-live-run">Run results for this report</button>
       </div>
       <p class="cw-live-alert" role="alert" hidden></p>
-      <dialog class="cw-live-dialog" aria-labelledby="${uid}-title">
-        <form method="dialog">
-          <h2 id="${uid}-title">Run results for this report</h2>
-          <p class="cw-live-intro">Choose a dataset Method B has already extracted. The ${esc(noun)} runs now on its defect rows; nothing is uploaded or re-extracted.</p>
-          <label class="cw-live-label" for="${uid}-select">Method B dataset</label>
-          <select id="${uid}-select" class="cw-live-select" aria-describedby="${uid}-detail"></select>
-          <p class="cw-live-detail" id="${uid}-detail"></p>
-          <p class="cw-live-hint" hidden></p>
-          <p class="cw-live-dialog-error" role="alert" hidden></p>
-          <div class="cw-live-actions">
-            <button type="button" class="cw-live-cancel">Cancel</button>
-            <button type="submit" class="cw-live-go">Run results</button>
-          </div>
-        </form>
-      </dialog>
       <div class="cw-live-overlay" role="status" aria-live="polite" hidden>
         <div class="cw-live-panel">
           <div class="cw-live-spinner" aria-hidden="true"></div>
@@ -76,10 +56,7 @@
       </div>`;
     const q = (selector) => host.querySelector(selector);
     const bar = q(".cw-live-bar"), heading = q(".cw-live-text strong"), sub = q(".cw-live-text span");
-    const runButton = q(".cw-live-run"), resetButton = q(".cw-live-reset"), alertBox = q(".cw-live-alert");
-    const dialog = q(".cw-live-dialog"), select = q(".cw-live-select"), detail = q(".cw-live-detail");
-    const hint = q(".cw-live-hint"), dialogError = q(".cw-live-dialog-error"), go = q(".cw-live-go");
-    const overlay = q(".cw-live-overlay");
+    const alertBox = q(".cw-live-alert"), overlay = q(".cw-live-overlay");
     const findings = q(".cw-findings-link"), reports = options.reports;
     const pageTitle = document.title;
     const modelLinks = document.querySelectorAll('.cw-nav a[href="/forecast/"], .cw-nav a[href="/feature-importance/"]');
@@ -128,7 +105,8 @@
     function loadDatasets(quiet = false) {
       if (!loadingDatasets) {
         loadingDatasets = api(`/api/analysis/datasets?${new URLSearchParams({kind})}`, null, quiet).then(data => {
-          datasets = data.datasets.filter(d => GROUPS.some(([key]) => key === d.group));
+          datasets = data.datasets;
+          if (options.onDatasets) options.onDatasets(datasets);
           reconcileReports();
         }).finally(() => { loadingDatasets = null; });
       }
@@ -144,8 +122,6 @@
       bar.classList.remove("is-live");
       heading.textContent = "Published results";
       sub.textContent = sentence || options.published;
-      runButton.textContent = "Run results for this report";
-      resetButton.hidden = true;
       renderReports();
     }
     function showLive(job) {
@@ -160,44 +136,9 @@
       heading.textContent = job.label;
       sub.textContent = temporary ? "Temporary report · Available in this browser session"
         : job.dataset.startsWith("saved:") ? "Live results · Saved report" : "Live results · Published dataset";
-      runButton.textContent = "Run another dataset";
-      resetButton.hidden = !picker;
       renderReports();
     }
     function fail(message) { alertBox.hidden = false; alertBox.textContent = message; }
-
-    function describe() {
-      const chosen = datasets.find((d) => d.id === select.value);
-      go.disabled = !chosen || !chosen.available;
-      if (!chosen) { detail.textContent = ""; return; }
-      detail.textContent = chosen.detail
-        + (chosen.group === "temporary" && chosen.expires_at ? ` · kept until ${clock(chosen.expires_at)}` : "")
-        + (chosen.available ? "" : ` · not available: ${chosen.reason}`);
-    }
-    function fill() {
-      select.innerHTML = GROUPS.map(([key, label]) => {
-        const rows = datasets.filter((d) => d.group === key);
-        return rows.length ? `<optgroup label="${esc(label)}">${rows.map((d) =>
-          `<option value="${esc(d.id)}"${d.available ? "" : " disabled"}>${esc(d.label)}${d.available ? "" : " (not available)"}</option>`).join("")}</optgroup>` : "";
-      }).join("");
-      const first = datasets.find((d) => d.available);
-      if (first) select.value = first.id;
-      const temporary = datasets.some((d) => d.group === "temporary");
-      hint.hidden = temporary;
-      hint.innerHTML = temporary ? "" : 'No temporary Method B run from this browser is available. <a href="/?new=1">Upload a report</a> as a temporary run and it is listed here until it expires, one hour after processing.';
-      describe();
-    }
-    async function open() {
-      alertBox.hidden = true; dialogError.hidden = true;
-      runButton.disabled = true;
-      try {
-        await loadDatasets();
-        fill();
-        if (dialog.showModal) dialog.showModal(); else dialog.setAttribute("open", "");
-        select.focus();
-      } catch (error) { fail(`Could not list the Method B datasets. ${error.message}`); }
-      finally { runButton.disabled = false; }
-    }
 
     function progress(job, started) {
       q(".cw-live-stage").textContent = job ? job.stage + (job.total ? ` · ${job.done} of ${job.total}` : "") : "Starting the analysis";
@@ -248,39 +189,18 @@
       }
     }
 
-    runButton.addEventListener("click", open);
-    select.addEventListener("change", describe);
-    q(".cw-live-cancel").addEventListener("click", () => dialog.close());
-    dialog.querySelector("form").addEventListener("submit", (event) => {
-      event.preventDefault();
-      const chosen = datasets.find((d) => d.id === select.value);
-      if (!chosen || !chosen.available) { dialogError.hidden = false; dialogError.textContent = "Choose a dataset that is available."; return; }
-      dialog.close();
-      run(chosen.id, chosen.label);
-    });
     q(".cw-live-stop").addEventListener("click", () => {
       // The server finishes the run and keeps the answer, so asking again later is immediate.
       waiting++; clearInterval(ticker); overlay.hidden = true;
       if (options.onStop) options.onStop();
     });
-    resetButton.addEventListener("click", () => {
-      waiting++; alertBox.hidden = true;
-      options.onReset();
-      showPublished();
-      history.replaceState(null, "", location.pathname);
-    });
-
     showPublished();
-    runButton.hidden = !picker;
-    if (reports) {
+    if (reports || options.onDatasets) {
       const refresh = () => loadDatasets(true).catch(() => fail("Could not refresh your temporary reports. Reload this page to try again."));
       refresh();
       document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
       window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });
     }
-    // A link from a run's results page opens straight on that run: /forecast/?dataset=run:<id>
-    const linked = new URLSearchParams(location.search).get("dataset");
-    if (linked && picker) run(linked, "");
     return {
       run, showPublished,
       datasets: async () => (await api(`/api/analysis/datasets?${new URLSearchParams({ kind })}`, null, true)).datasets,

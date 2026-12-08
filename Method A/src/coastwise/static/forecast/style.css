@@ -29,22 +29,18 @@ body {
   font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 .page { max-width: 1240px; margin: 0 auto; padding: 24px 16px 48px; }
-h1 { font-size: 26px; margin: 2px 0 6px; letter-spacing: -0.01em; }
 h2 { font-size: 18px; margin: 0 0 4px; }
 h3 { font-size: 14px; margin: 18px 0 8px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
 p { margin: 0; }
 .eyebrow { color: var(--text-secondary); font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; }
-.lede { color: var(--text-secondary); }
 .muted { color: var(--text-secondary); }
 .small { font-size: 13px; }
 
-.masthead { display: flex; justify-content: space-between; gap: 16px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 18px; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
 .field select, .field input {
   font: inherit; font-size: 14px; color: var(--text-primary); background: var(--surface-1);
   border: 1px solid var(--axis); border-radius: 8px; padding: 7px 10px; min-width: 180px;
 }
-#asset-select { min-width: 300px; max-width: 100%; }
 
 .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
 .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
@@ -137,6 +133,19 @@ footer { margin-top: 12px; }
 /* Coastwise shell: the shared header sits above .page. */
 .skip-link{position:fixed;top:-80px;left:16px;z-index:100;padding:12px 18px;background:#163444;color:#fff;border-radius:4px}.skip-link:focus{top:10px}
 .cw-forecast .page a{color:#0c6678}
+/* Page heading, laid out as on Feature importance: title and context on the left, the Dataset menu on the
+   right, on the same page width. The menu sits outside #page-body, which every draw resets. */
+.cw-forecast .page{width:100%;max-width:1540px;padding:0 clamp(20px,4vw,64px) 48px}
+.cw-forecast .cw-page-heading{align-items:flex-start}
+.cw-forecast .run-control{min-width:260px;width:380px}
+.cw-forecast .field-label{display:block;margin:0 0 5px;font-size:13px;font-weight:550;color:var(--navy)}
+.cw-forecast #datasetSelect{width:100%}
+.cw-forecast .dataset-detail{margin:6px 0 0;font-size:12px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.cw-forecast .run-control .cw-details{margin:8px 0 0}
+.cw-forecast .run-control .cw-details ul{margin:0;padding-left:18px}
+.cw-forecast .run-control .cw-details li{margin:4px 0;overflow-wrap:anywhere}
+.cw-forecast .run-control .cw-details b{color:var(--navy);font-weight:550}
+@media(max-width:900px){.cw-forecast .cw-page-heading{flex-direction:column}.cw-forecast .run-control{min-width:0;width:100%}}
 
 /* Shown when the rates were fitted on a different dataset than the defects being forecast. */
 .notice{margin:0 0 16px;padding:12px 14px;border:1px solid var(--border,#e3d6b8);border-left:3px solid var(--status-warning,#b7791f);border-radius:6px;font-size:13px;line-height:1.5;max-width:110ch}

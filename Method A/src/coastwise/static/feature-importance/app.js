@@ -332,7 +332,7 @@ async function init() {
   $("datasetSelect").addEventListener("change", (e) => choose(e.target.value));
   if (window.CoastwiseLive) {
     live = window.CoastwiseLive.mount({
-      host: $("liveBar"), kind: "feature-importance", noun: "feature importance analysis", picker: false,
+      host: $("liveBar"), kind: "feature-importance", noun: "feature importance analysis",
       published: "Choose a dataset in the Dataset menu to run the analysis on it now.",
       onResult: (result, job) => { load(result, job); window.scrollTo({ top: 0 }); },
       onStop: renderDatasets,

@@ -368,7 +368,9 @@ def test_model_pages_offer_live_results(tmp_path, monkeypatch):
     for page in ("feature-importance/index.html", "forecast/index.html"):
         assert 'src="/live-results.js"' in (STATIC / page).read_text(), page
     script = (STATIC / "live-results.js").read_text()
-    assert "Run results for this report" in script and "/api/analysis/datasets" in script
+    assert "/api/analysis/datasets" in script and "cw-live-overlay" in script
+    # Each page chooses its dataset in its own Dataset menu: the shared script has no button or dialog for it.
+    assert "Run results for this report" not in script and "<dialog" not in script
     assert "cw-live-spinner" in (STATIC / "coastwise.css").read_text()
     assert "dataset: 'run:' + privateRun" in (STATIC / "extraction.js").read_text()
 
@@ -378,11 +380,25 @@ def test_feature_importance_page_chooses_its_dataset_from_a_menu():
     script = (STATIC / "feature-importance" / "app.js").read_text()
     # One menu of the site's datasets replaces the two fixed report buttons and the run dialog.
     assert '<select id="datasetSelect"' in page and "reportButtons" not in page and "data-report" not in script
-    assert "picker: false" in script and "live.datasets()" in script
+    assert "live.datasets()" in script
     for group in ('"temporary"', '"published"', '"saved"'):
         assert group in script, group
-    shared = (STATIC / "live-results.js").read_text()
-    assert "/api/analysis/datasets?" in shared and "runButton.hidden = !picker" in shared
+
+
+def test_forecast_page_chooses_its_dataset_from_a_menu():
+    page = (STATIC / "forecast" / "index.html").read_text()
+    script = (STATIC / "forecast" / "app.js").read_text()
+    # One Dataset menu, placed as on Feature importance, replaces the run button and the Structure menu.
+    assert '<select id="datasetSelect"' in page and "asset-select" not in page and "asset-select" not in script
+    # The menu stays outside the part of the page that every draw resets.
+    assert page.index('id="datasetSelect"') < page.index('id="live-bar"') < page.index('id="page-body"')
+    for group in ('"temporary"', '"advance"', '"published"'):
+        assert group in script, group
+    # The forecast reads Method B datasets: saved Method A reports are not offered here.
+    assert '"saved"' not in script
+    # The structures forecast in advance show at once; the menu is fed by the list the shared script reads.
+    assert "window.FORECAST_DATA" in script and "onDatasets:" in script
+    assert "options.onDatasets(datasets)" in (STATIC / "live-results.js").read_text()
 
 
 def test_forecast_page_warns_when_a_run_borrows_its_rates():

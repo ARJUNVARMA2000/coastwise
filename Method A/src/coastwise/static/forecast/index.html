@@ -22,25 +22,26 @@
   </div>
 </header>
 <main id="main" class="page viz-root">
-  <section id="live-bar" class="cw-live" aria-label="Run results for a Method B dataset"></section>
+  <div class="cw-page-heading">
+    <div>
+      <h1>Forecast</h1>
+      <p class="cw-context">Area priority scores and a deterioration forecast for one dataset's defects, rolled up into areas of the structure. Grade: 1 minor → 4 severe.</p>
+    </div>
+    <div class="run-control">
+      <label class="field-label" for="datasetSelect">Dataset</label>
+      <select id="datasetSelect" aria-describedby="datasetDetail"></select>
+      <p class="dataset-detail" id="datasetDetail"></p>
+      <details id="datasetBlocked" class="cw-details" hidden></details>
+    </div>
+  </div>
+
+  <section id="live-bar" class="cw-live" aria-label="Status of the forecast on the chosen dataset"></section>
   <section id="temporary-reports" aria-labelledby="temporary-reports-title" hidden>
     <h2 id="temporary-reports-title">Your temporary reports</h2>
     <ul></ul>
   </section>
   <div id="page-body">
-  <header class="masthead">
-    <div>
-      <p class="eyebrow" id="eyebrow">Defects rolled up into areas of the structure</p>
-      <h1>Area priority scores &amp; deterioration forecast</h1>
-      <p class="lede" id="source-line"></p>
-    </div>
-    <div class="masthead-actions">
-      <label class="field"><span>Structure</span>
-        <select id="asset-select" aria-label="Choose a structure"></select>
-      </label>
-    </div>
-  </header>
-
+  <p class="cw-note" id="source-line"></p>
   <div class="notice" id="rates-notice" role="note" hidden></div>
   <section class="kpi-row" id="kpi-row" aria-label="Dataset summary"></section>
 

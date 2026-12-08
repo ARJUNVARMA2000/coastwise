@@ -1,9 +1,12 @@
 /* Area priority scores and deterioration forecast UI.
-   renderForecast(D, live) draws one forecast document into #page-body. D is window.FORECAST_DATA (the published
-   structures, written by scripts/build_forecast.py) or the result of a live run on one Method B dataset
-   (live-results.js, POST /api/analysis/forecast); both have the same shape. `live` is that run's job, or null.
-   The block at the end of this file resets #page-body before every draw, so listeners never pile up. */
-function renderForecast(D, live) {
+   renderForecast(D, live, key) draws one forecast document into #page-body, open on the structure `key` (the
+   first one when it is not given). D is window.FORECAST_DATA (the structures forecast in advance, written by
+   scripts/build_forecast.py) or the result of a live run on one Method B dataset (live-results.js,
+   POST /api/analysis/forecast); both have the same shape. `live` is that run's job, or null. It returns the
+   function that shows another structure of the same document.
+   The block at the end of this file holds the Dataset menu and resets #page-body before every draw, so
+   listeners never pile up. */
+function renderForecast(D, live, key) {
   "use strict";
 
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -55,7 +58,6 @@ function renderForecast(D, live) {
   $("#source-line").textContent = live
     ? `Live run on ${live.label} · ${num(T.current_defects)} graded defect rows · computed ${D.generated_at.slice(0, 16).replace("T", " ")} UTC`
     : `${T.assets} structures · ${T.reports} inspection reports · ${num(T.current_defects)} current defects · built ${D.generated_at.slice(0, 16).replace("T", " ")} UTC`;
-  $("#eyebrow").textContent = "Defects rolled up into areas of the structure";
   const SOURCE_TEXT = {
     method_b: {
       timeline: "Inspector's severity code on every Method B defect row, per report",
@@ -94,20 +96,6 @@ function renderForecast(D, live) {
   ];
   $("#kpi-row").append(...kpis.map(([l, v, sub]) => el("div", { class: "tile" }, [
     el("div", { class: "label", text: l }), el("div", { class: "value", text: String(v) }), el("div", { class: "sub", text: sub })])));
-
-  /* ----------------------------------------------------------- asset select */
-  const select = $("#asset-select");
-  const ordered = [...D.assets].sort((a, b) => {
-    const ra = a.coverage?.multi_year_tracks || 0, rb = b.coverage?.multi_year_tracks || 0;
-    if (rb !== ra) return rb - ra;
-    return (b.coverage?.defects || 0) - (a.coverage?.defects || 0);
-  });
-  ordered.forEach(a => {
-    const c = a.coverage || {};
-    const label = `${a.name} — ${c.defects || 0} defects, ${(c.years || []).length} inspection${(c.years || []).length === 1 ? "" : "s"}${c.multi_year_tracks ? ", linked" : ""}`;
-    select.append(el("option", { value: a.key, text: label }));
-  });
-  select.addEventListener("change", () => renderAsset(select.value));
 
   /* -------------------------------------------------------- grade legend */
   $("#grade-legend").append(...GRADES.map((g, i) => el("span", { class: "key" }, [
@@ -677,10 +665,12 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
   $("#ad-next-head").textContent = `Grade at next inspection (+${NEXT} y)`;
 
   /* ----------------------------------------------------------- render */
-  const current = () => D.assets.find(a => a.key === select.value);
+  let shown = null;  // the structure on screen
+  const current = () => shown;
   function renderAsset(key) {
-    const asset = D.assets.find(a => a.key === key);
+    const asset = D.assets.find(a => a.key === key) || D.assets[0];
     if (!asset) return;
+    shown = asset;
     showAll = false;
     const text = SOURCE_TEXT[asset.source] || SOURCE_TEXT.method_b;
     $("#timeline-sub").textContent = text.timeline;
@@ -729,28 +719,131 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
     tracksTable(asset);
     humanTable(asset);
   }
-  select.value = ordered[0].key;
-  renderAsset(select.value);
+  renderAsset(key);
+  return renderAsset;
 }
 
-/* Draw the published forecast, and let "Run results for this report" replace it with a live run. */
+/* The Dataset menu. It lists the structures forecast in advance (window.FORECAST_DATA) and, from the server's
+   list (GET /api/analysis/datasets), this browser's temporary Method B runs and the published Method B
+   datasets. A structure forecast in advance shows at once; any other dataset is forecast now by
+   live-results.js, and its result replaces #page-body. */
 (function () {
   "use strict";
-  const body = document.getElementById("page-body");
+  const byId = id => document.getElementById(id);
+  const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const num = n => Number(n).toLocaleString("en-US");
+  const clock = seconds => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const body = byId("page-body"), menu = byId("datasetSelect");
   const pristine = body.innerHTML;
   const published = window.FORECAST_DATA;
-  const draw = (data, live) => { body.innerHTML = pristine; renderForecast(data, live); };
-  const showPublished = () => {
-    if (published) draw(published, null);
-    else body.innerHTML = "<p style='padding:24px'>The published forecast data is missing. Rebuild it with <code>uv run scripts/build_forecast.py</code>. A live run still works.</p>";
-  };
-  showPublished();
-  if (!window.CoastwiseLive) return;
-  window.CoastwiseLive.mount({
-    host: document.getElementById("live-bar"), kind: "forecast", noun: "forecast",
-    reports: document.getElementById("temporary-reports"),
-    published: `Showing the ${published ? published.assets.length : 0} structures forecast in advance. Run the forecast now on any dataset Method B has extracted, including your own temporary runs.`,
-    onResult: (result, job) => { draw(result, job); window.scrollTo({ top: 0 }); },
-    onReset: showPublished,
-  });
+  // Menu sections, in order. "shown" holds the dataset on screen when the list does not have it.
+  const GROUPS = [["shown", "Showing now"], ["temporary", "Your temporary runs (this browser)"],
+    ["advance", "Structures forecast in advance"], ["published", "Published Method B datasets"]];
+  // The structures forecast in advance: those followed across inspections first, then the most defects.
+  const structures = published ? [...published.assets].sort((a, b) => {
+    const ra = a.coverage?.multi_year_tracks || 0, rb = b.coverage?.multi_year_tracks || 0;
+    if (rb !== ra) return rb - ra;
+    return (b.coverage?.defects || 0) - (a.coverage?.defects || 0);
+  }) : [];
+  // shown: id of the dataset on screen. showStructure: shows another structure of the document made in advance
+  // while that document is the one drawn; null while a live result is.
+  const state = { datasets: [], shown: "", label: "", showStructure: null };
+  let live = null;  // the run controls of live-results.js
+
+  // The structure forecast in advance for a dataset id ("published:alameda"), or null: it is then forecast now.
+  const advance = id => (id.startsWith("published:") && structures.find(a => a.key === id.slice(10))) || null;
+  function structureEntry(asset) {
+    const c = asset.coverage || {}, years = c.years || [];
+    const span = years.length > 1 ? `${years.length} inspections, ${years[0]} to ${years[years.length - 1]}`
+      : years.length ? `1 inspection, ${years[0]}` : "no inspection";
+    return { id: `published:${asset.key}`, group: "advance", label: asset.name, available: true, reason: "",
+      detail: [`${num(c.defects || 0)} defects`, span, c.multi_year_tracks ? "linked across inspections" : "", "forecast in advance"].filter(Boolean).join(" · ") };
+  }
+  // Everything the menu lists: the structures forecast in advance, then the server's datasets they do not cover.
+  function entries() {
+    const now = Date.now();
+    return [...structures.map(structureEntry),
+      ...state.datasets.filter(d => !advance(d.id) && (d.group !== "temporary" || !d.expires_at || d.expires_at * 1000 > now))];
+  }
+
+  function renderDatasets() {
+    let list = entries();
+    if (state.shown && !list.some(d => d.id === state.shown)) {
+      list = [{ id: state.shown, group: "shown", label: state.label, detail: "", available: true, reason: "" }, ...list];
+    }
+    menu.innerHTML = (state.shown ? "" : `<option value="" disabled hidden>Choose a dataset</option>`)
+      + GROUPS.map(([key, label]) => {
+        const rows = list.filter(d => d.group === key);
+        return rows.length ? `<optgroup label="${esc(label)}">${rows.map(d =>
+          `<option value="${esc(d.id)}"${d.available ? "" : " disabled"}>${esc(d.label)}${d.available ? "" : " (not available)"}</option>`).join("")}</optgroup>` : "";
+      }).join("");
+    menu.value = state.shown;
+    const chosen = list.find(d => d.id === state.shown);
+    byId("datasetDetail").textContent = [chosen && chosen.detail,
+      chosen && chosen.group === "temporary" && chosen.expires_at ? `kept until ${clock(chosen.expires_at)}` : ""].filter(Boolean).join(" · ");
+    // A menu cannot say why an entry is greyed out, so the reasons are listed beside it.
+    const blocked = list.filter(d => !d.available);
+    byId("datasetBlocked").hidden = !blocked.length;
+    byId("datasetBlocked").innerHTML = `<summary>${blocked.length} ${blocked.length === 1 ? "dataset" : "datasets"} cannot be forecast</summary>`
+      + `<ul>${blocked.map(d => `<li><b>${esc(d.label)}</b>: ${esc(d.reason)}</li>`).join("")}</ul>`;
+  }
+
+  function draw(data, job, key) { body.innerHTML = pristine; return renderForecast(data, job, key); }
+
+  function showAdvance(asset) {
+    if (state.showStructure) state.showStructure(asset.key);
+    else state.showStructure = draw(published, null, asset.key);
+    state.shown = `published:${asset.key}`; state.label = asset.name;
+    renderDatasets();
+    if (!live) return;
+    live.clearAlert();
+    live.showPublished();
+  }
+  // What the page shows before a dataset is chosen, and again when the temporary run on screen expires.
+  function showDefault() {
+    if (structures.length) { showAdvance(structures[0]); return; }
+    state.showStructure = null; state.shown = ""; state.label = "";
+    body.innerHTML = "<p style='padding:24px'>The forecasts made in advance are missing. Rebuild them with <code>uv run scripts/build_forecast.py</code>. You can still choose a dataset in the Dataset menu to run the forecast on it now.</p>";
+    renderDatasets();
+  }
+
+  // The person chose a dataset: show its forecast made in advance, or run the forecast on it now.
+  async function choose(id) {
+    const asset = advance(id);
+    if (asset) {
+      showAdvance(asset);
+      history.replaceState(null, "", `?${new URLSearchParams({ dataset: id })}`);
+      return;
+    }
+    const chosen = state.datasets.find(d => d.id === id);
+    const shown = live ? await live.run(id, chosen ? chosen.label : "") : false;
+    // A run that failed or was stopped leaves the earlier dataset on screen: the menu must say so.
+    if (!shown) renderDatasets();
+  }
+
+  menu.addEventListener("change", () => choose(menu.value));
+  if (window.CoastwiseLive) {
+    live = window.CoastwiseLive.mount({
+      host: byId("live-bar"), kind: "forecast", noun: "forecast",
+      reports: byId("temporary-reports"),
+      published: published
+        ? "This structure was forecast in advance. Choose another dataset in the Dataset menu to run the forecast on it now."
+        : "Choose a dataset in the Dataset menu to run the forecast on it now.",
+      onResult: (result, job) => {
+        state.showStructure = null;
+        draw(result, job);
+        state.shown = job.dataset; state.label = job.label;
+        renderDatasets();
+        window.scrollTo({ top: 0 });
+      },
+      onReset: showDefault,
+      onStop: renderDatasets,
+      // The forecast reads Method B datasets: saved Method A reports are left to Feature importance.
+      onDatasets: list => { state.datasets = list.filter(d => d.group === "temporary" || d.group === "published"); renderDatasets(); },
+    });
+  }
+  // A link opens straight on its dataset: /forecast/?dataset=run:<id> from a run's results page or My Runs.
+  const linked = new URLSearchParams(location.search).get("dataset") || "";
+  if (advance(linked)) showAdvance(advance(linked)); else showDefault();
+  if (linked && !advance(linked)) choose(linked);
 })();
