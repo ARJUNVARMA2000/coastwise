@@ -48,9 +48,10 @@ def upload(client, pdf, private=True):
     return response.json()['id']
 
 
-def start(client, identity, preview=False):
+def start(client, identity, preview=False, replace_version=""):
     response = client.post(f'/api/runs/{identity}', headers=HEADERS,
-                           data={'config': json.dumps({'workflow': 'scoring'}), 'preview': str(preview).lower()})
+                           data={'config': json.dumps({'workflow': 'scoring'}), 'preview': str(preview).lower(),
+                                 'replace_version': replace_version})
     assert response.status_code == 200, response.text
     return response.json()['id']
 

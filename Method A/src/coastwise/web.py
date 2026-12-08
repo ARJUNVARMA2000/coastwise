@@ -75,6 +75,19 @@ def release_sources() -> set[str]:
     reports = extraction_workspace.release_metadata().get("reports", {})
     entries = reports.values() if isinstance(reports, dict) else reports
     return {r.get("source_sha256") for r in entries if isinstance(r, dict) and r.get("source_sha256")}
+
+
+def overwrite_target(sha: str) -> str:
+    """Identify the visible version the team member is consenting to replace."""
+    if not sha:
+        return ""
+    matching = [row for row in ledger_rows() if row.get("source_sha256") == sha]
+    current = extraction_workspace.upload_runs(ROOT, matching)
+    if current:
+        return current[0][0]
+    return sha if sha in release_sources() else ""
+
+
 JOBS: dict[str, dict] = {}
 TASKS: set = set()
 PRIVATE = incognito.PrivateRuns(on_remove=lambda identity: JOBS.pop(identity, None))
@@ -606,6 +619,8 @@ async def upload(request: Request, response: Response, file: Annotated[UploadFil
         save_job(JOBS[job_id])
         if cloud_store():
             shutil.rmtree(directory)
+        if not incognito_upload:
+            return {**JOBS[job_id], "overwrite_target": overwrite_target(digest.hexdigest())}
         return JOBS[job_id]
     except BaseException:
         if incognito_upload:
@@ -618,7 +633,7 @@ async def upload(request: Request, response: Response, file: Annotated[UploadFil
 
 @app.post("/api/runs/{job_id}")
 async def start_run(job_id: str, request: Request, config: str = Form(...), api_key: str = Form(""),
-                    preview: bool = Form(False)):
+                    preview: bool = Form(False), replace_version: str = Form("")):
     upload_directory = job_path(job_id)
     store = cloud_store()
     private_only = auth.private_only(request)
@@ -665,10 +680,13 @@ async def start_run(job_id: str, request: Request, config: str = Form(...), api_
         raise HTTPException(429, "Two runs are already active. Wait for one to finish.")
     run_id = str(uuid.uuid4())
     method_b = getattr(run_config, "reader", "native") == "layout"
-    if not private and not preview and upload_info.get("sha256") in release_sources():
-        # The shared library shows the newest saved run per PDF, so a test run would replace the release report.
-        raise HTTPException(409, "This PDF is a release report in the shared library. Choose Temporary run "
-                                 "so the release version stays on the site.")
+    if not private and not preview:
+        current = overwrite_target(upload_info.get("sha256", ""))
+        if current and current != replace_version:
+            raise HTTPException(409, {
+                "overwrite_target": current,
+                "message": "This report already exists in the team library. Confirm the overwrite to extract and grade it again.",
+            })
     if method_b and not private:
         # Method B is the internal comparison path: its results never enter the saved Method A library.
         raise HTTPException(400, "Choose Temporary run for Method B")

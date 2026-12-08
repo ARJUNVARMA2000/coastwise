@@ -53,11 +53,11 @@ def upload(client, pdf):
     return response.json()["id"]
 
 
-def start(client, upload_id, options=None, preview=False):
+def start(client, upload_id, options=None, preview=False, replace_version=""):
     response = client.post(f"/api/runs/{upload_id}", headers=HEADERS,
                            data={"config": json.dumps({"workflow": "scoring", "model": "test/model",
                                                        "extraction_mode": "report_v1", **(options or {})}),
-                                 "preview": str(preview).lower()})
+                                 "preview": str(preview).lower(), "replace_version": replace_version})
     assert response.status_code == 200, response.text
     run_id = response.json()["id"]
     for _ in range(100):

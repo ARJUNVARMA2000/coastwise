@@ -140,7 +140,7 @@ def test_saved_library_runs_are_listed_for_everyone_as_method_a(private_app):  #
     assert [r["id"] for r in uploaded_runs(TestClient(web.app))] == [first], "the shared library is the same for every browser"
 
     # A second saved run of the same PDF takes its place in the library; the first stays in the history.
-    second = start(client, upload(client, pdf, private=False))
+    second = start(client, upload(client, pdf, private=False), replace_version=first)
     wait_for_saved_run(client, second)
     rows = {r["id"]: r for r in uploaded_runs(client)}
     assert set(rows) == {first, second} and uploaded_runs(client)[0]["timestamp"] >= uploaded_runs(client)[1]["timestamp"]
@@ -159,7 +159,7 @@ def test_a_client_sign_in_sees_the_library_reports_it_can_open_and_no_more(signe
     team = login(TEAM)
     first = start(team, upload(team, pdf, private=False))
     wait_for_saved_run(team, first)
-    second = start(team, upload(team, pdf, private=False))
+    second = start(team, upload(team, pdf, private=False), replace_version=first)
     wait_for_saved_run(team, second)
     assert {r["id"] for r in uploaded_runs(team)} == {first, second}
     client = login(CLIENT)

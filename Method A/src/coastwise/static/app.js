@@ -16,17 +16,28 @@ async function api(url, options = {}) {
   const response = await fetch(url, {...options, headers: {...options.headers, 'X-Coastwise-Request':'1'}});
   if (!response.ok) {
     let detail; try { detail = (await response.json()).detail; } catch { detail = `Request failed (${response.status})`; }
-    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    const failure = new Error(detail?.message || (typeof detail === 'string' ? detail : JSON.stringify(detail)));
+    failure.overwriteTarget = detail?.overwrite_target;
+    throw failure;
   }
   return response.json();
 }
 function error(message) { $('formError').textContent = message; $('formError').hidden = !message; }
 function temporaryMode() { return $('storageMode').value === 'temporary'; }
 
+let overwriteTarget = '';
+function showOverwriteNotice(target) {
+  overwriteTarget = target || '';
+  $('confirmOverwrite').checked = false;
+  $('overwriteNotice').hidden = !overwriteTarget;
+}
+
 function setBusy(value) {
   busy = value;
   for (const id of ['workflow', 'newRun', 'newAssessment', 'removeFile']) $(id).disabled = value;
-  for (const id of ['preview', 'extract']) $(id).disabled = value || !uploadId;
+  $('preview').disabled = value || !uploadId;
+  $('confirmOverwrite').disabled = value;
+  $('extract').disabled = value || !uploadId || Boolean(overwriteTarget && !$('confirmOverwrite').checked);
   $('fileInput').disabled = value || !settings || (temporaryMode() && !settings.incognito_available);
   $('storageMode').disabled = value || Boolean(uploadId) || Boolean(settings?.private_only);
   $('model').disabled = value || !temporaryMode();
@@ -34,6 +45,7 @@ function setBusy(value) {
 
 function configureStorage() {
   const temporary = temporaryMode();
+  if (temporary || !uploadId) showOverwriteNotice('');
   const fixed = settings.temporary_run_settings;
   $('storageHint').textContent = temporary
     ? (settings.incognito_available ? 'Only this browser can open a temporary run. Results expire one hour after processing finishes.'
@@ -65,6 +77,7 @@ async function upload(file) {
     const form = new FormData(); form.append('file', file);
     form.append('incognito_upload', String(temporaryMode()));
     const data = await api('/api/uploads', {method:'POST',body:form});
+    showOverwriteNotice(data.overwrite_target);
     privateUpload = Boolean(data.incognito); $('privateNotice').hidden = !privateUpload;
     uploadId = data.id; runId=null; history.replaceState(null,'',location.pathname); clearResults();
     $('filename').textContent = data.filename; $('fileMeta').textContent = `${data.pages} PDF pages · ${(data.size/1024/1024).toFixed(1)} MB`;
@@ -97,6 +110,7 @@ async function start(preview) {
   }
   if (!preview && !$('model').value.trim()) return error('Select or enter an OpenRouter model ID.');
   const form = new FormData(); form.append('config',JSON.stringify(config())); form.append('preview',preview);
+  if (!preview && overwriteTarget && $('confirmOverwrite').checked) form.append('replace_version', overwriteTarget);
   if (!sponsored) form.append('api_key',$('apiKey').value);
   processingStartedAt = Date.now();
   sessionStorage.setItem('coastwise-method-a-pending', JSON.stringify({uploadStartedAt, processingStartedAt, preview}));
@@ -111,7 +125,11 @@ async function start(preview) {
     sessionStorage.removeItem('coastwise-method-a-pending');
     history.replaceState(null,'',`?run=${encodeURIComponent(runId)}`);
     await poll();
-  } catch (e) { error(e.message); $('progressPanel').hidden = true; $('emptyState').hidden = false; setBusy(false); }
+  } catch (e) {
+    if (e.overwriteTarget) showOverwriteNotice(e.overwriteTarget);
+    error(e.message); $('progressPanel').hidden = true; $('emptyState').hidden = false; setBusy(false);
+    if (e.overwriteTarget) $('confirmOverwrite').focus();
+  }
 }
 async function poll(expectedId=runId) {
   try {
@@ -260,6 +278,7 @@ document.querySelectorAll('input[name=method]').forEach(el=>el.onchange=()=>{$('
 document.querySelectorAll('[data-tab]').forEach(el=>el.onclick=()=>{activeTab=el.dataset.tab;renderTab();});
 $('search').oninput=renderTab; $('closeEvidence').onclick=closeSourceEvidence;
 $('storageMode').onchange = configureStorage;
+$('confirmOverwrite').onchange = () => setBusy(busy);
 $('model').onchange = configureStorage;
 
 (async () => {
@@ -290,6 +309,7 @@ $('model').onchange = configureStorage;
 let savedOpenSequence=0;
 async function openSavedRun(saved,tab=null){
   const sequence=++savedOpenSequence;
+  showOverwriteNotice('');
   const incoming=new URLSearchParams(location.search);
   pendingDefectState=incoming.get('run')===saved?{run:saved,params:incoming}:null;
   hideLibrary();clearBulkSelection();clearResults();error('');

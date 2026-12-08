@@ -35,7 +35,7 @@ def make_upload(tmp_path, monkeypatch):
 
 def test_report_scope_keeps_all_physical_rows_and_only_current_source(tmp_path, monkeypatch):
     client, upload_id, options, first_id = make_upload(tmp_path, monkeypatch)
-    latest_id, job = start(client, upload_id, options)
+    latest_id, job = start(client, upload_id, options, replace_version=first_id)
     assert job["status"] == "complete"
     # A legacy record cannot reappear through an old scope query, even with no old assets.
     legacy = {**job, "id": "11111111-1111-4111-8111-111111111111", "extraction_mode": "four_table_v2"}

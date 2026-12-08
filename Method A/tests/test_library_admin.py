@@ -1,4 +1,4 @@
-"""Team page to hide a saved run that replaced an earlier one, and the guard that protects release reports."""
+"""Team-library overwrite confirmation and version restoration."""
 import hashlib
 import json
 
@@ -8,8 +8,8 @@ from test_scoring_web import HEADERS
 from coastwise import bulk, web
 
 
-def saved_run(client, pdf):
-    run = start(client, upload(client, pdf, private=False))
+def saved_run(client, pdf, replace_version=""):
+    run = start(client, upload(client, pdf, private=False), replace_version=replace_version)
     assert wait(client, run)["status"] in {"complete", "partial"}
     return run
 
@@ -22,7 +22,7 @@ def test_hide_newest_run_shows_previous_and_undo_restores(private_app, monkeypat
     client, _manager, durable, pdf = private_app
     monkeypatch.setattr(web, "release_sources", lambda: set())
     first = saved_run(client, pdf)
-    second = saved_run(client, pdf)
+    second = saved_run(client, pdf, replace_version=first)
     current = {run for run, _ in web.extraction_workspace.upload_runs(web.ROOT, bulk.ledger().rows())}
     assert second in current and first not in current
     page = client.get("/library-admin")
@@ -51,16 +51,34 @@ def test_cannot_hide_the_only_run(private_app, monkeypatch):  # noqa: F811
     assert "No earlier saved run" in response.text and only in library_ids()
 
 
-def test_saved_runs_of_release_pdfs_are_refused(private_app, monkeypatch):  # noqa: F811
-    client, manager, _durable, pdf = private_app
+def test_saved_release_rerun_requires_confirmation_then_publishes_grades(private_app, monkeypatch):  # noqa: F811
+    client, _, _, pdf = private_app
+    first = saved_run(client, pdf)
     sha = hashlib.sha256(pdf.read_bytes()).hexdigest()
     monkeypatch.setattr(web, "release_sources", lambda: {sha})
-    saved = upload(client, pdf, private=False)
-    response = client.post(f"/api/runs/{saved}", headers=HEADERS, data={"config": json.dumps({"workflow": "scoring"})})
-    assert response.status_code == 409 and "Temporary run" in response.text
-    # A preview and an incognito run of the same PDF are still allowed.
-    preview = client.post(f"/api/runs/{saved}", headers=HEADERS,
-                          data={"config": json.dumps({"workflow": "scoring"}), "preview": "true"})
-    assert preview.status_code == 200
-    private = upload(client, pdf)
-    assert wait(client, start(client, private))["status"] in {"complete", "partial"}
+    uploaded = client.post("/api/uploads", headers=HEADERS, data={"incognito_upload": "false"},
+                           files={"file": ("renamed.pdf", pdf.read_bytes())}).json()
+    assert uploaded["overwrite_target"] == first
+    url = f"/api/runs/{uploaded['id']}"
+    config = json.dumps({"workflow": "scoring"})
+    ids = set(web.JOBS)
+    response = client.post(url, headers=HEADERS, data={"config": config})
+    assert response.status_code == 409 and response.json()["detail"]["overwrite_target"] == first
+    assert set(web.JOBS) == ids
+
+    preview = start(client, uploaded["id"], preview=True)
+    assert wait(client, preview)["preview_only"]
+    failed = client.post(url, headers=HEADERS, data={"config": json.dumps({"pages": []}), "replace_version": first})
+    assert wait(client, failed.json()["id"])["status"] == "failed"
+    assert [r["run_id"] for r in client.get("/api/extraction").json()["reports"]] == [first]
+
+    rerun = start(client, uploaded["id"], replace_version=first)
+    assert wait(client, rerun)["status"] == "complete"
+    report, = client.get("/api/extraction").json()["reports"]
+    assert report["run_id"] == rerun
+    detail = client.get(f"/api/extraction/inspections/report:{rerun}").json()
+    assert detail["defects"][0]["damage_grade"] == 4 and detail["citations"]
+    stale = client.post(url, headers=HEADERS, data={"config": config, "replace_version": first})
+    assert stale.status_code == 409 and stale.json()["detail"]["overwrite_target"] == rerun
+    client.post("/library-admin/hide", data={"run_id": rerun})
+    assert [r["run_id"] for r in client.get("/api/extraction").json()["reports"]] == [first]

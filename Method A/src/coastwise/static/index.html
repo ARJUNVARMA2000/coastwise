@@ -81,6 +81,11 @@
       <p class="hint">The output schema still applies when you change the prompt.</p>
     </details>
     <details id="rubricDetails" class="settings-details"><summary>Scoring rubric <span>1–4 scale</span></summary><p class="hint">Grades require an applicable rule and supporting evidence.</p><pre id="rubricText" class="rubric-text"></pre></details>
+    <div id="overwriteNotice" hidden>
+      <strong>This report already exists in the team library.</strong>
+      <p class="hint" id="overwriteHint">A complete or partial rerun will overwrite the findings and grades shown to the team. The previous version can be restored.</p>
+      <label class="check-label"><input id="confirmOverwrite" type="checkbox" aria-describedby="overwriteHint">Overwrite the current library results</label>
+    </div>
     <div class="run-actions"><button id="extract" class="primary-button" disabled>Extract and grade defects <span>↗</span></button><button id="preview" class="secondary-button" disabled>Preview source · free</button></div>
     <p class="error" id="formError" role="alert" hidden></p>
     <p class="privacy-note" id="privacyNote">Extraction sends report text to the selected model through OpenRouter. Grades are provisional.</p>
