@@ -1224,7 +1224,7 @@ def analysis_job(job_id: str, request: Request):
 
 # ---------------------------------------------------------------- My Runs
 # One row per report run the visitor can open: the temporary runs made in this browser (Method B, kept for
-# an hour) and the runs saved to the shared library (Method A). Every cell links to the page that shows it.
+# an hour), the saved runs, and the published Method B reports. Each dataset opens in its own reader.
 # Nothing is recorded for this list: a temporary run leaves it when the run expires or is deleted.
 
 METHOD_PAGES = {"A": ("/extraction", "Native text"), "B": ("/method-b/", "Layout-aware")}
@@ -1302,6 +1302,47 @@ def my_run_row(job: dict, *, temporary: bool, directory: Path, shown: bool, hidd
             "analyses": cells}
 
 
+def published_method_b_rows() -> list[dict]:
+    """List published inspections, including one row for each year in a grouped report."""
+    release = extraction_workspace.release_metadata()["reports"]
+    by_hash = {r["source_sha256"]: r for r in release.values()}
+    rows = []
+    for report in live_analysis.published()["reports"]:
+        if report.get("withheld"):
+            continue
+        key = report["key"]
+        for inspection in report["groups"] or [report]:
+            year = inspection.get("id")
+            fragment = f"{key}/{year}" if year else key
+            href = f"/method-b/#{fragment}"
+            source = release.get(f"{key}_{year}") if year else by_hash.get(report["sha256"])
+            pdf_href = None
+            if source and (ROOT / source["run_id"] / "source.pdf").is_file():
+                pdf_href = f"/api/runs/{source['run_id']}/download/source.pdf?inline=1"
+            title = f"{report['title']} — {year or report['edition']}"
+            analyses = {}
+            for kind in live_analysis.KINDS:
+                # Alameda and Berkeley have published results in both analysis menus.
+                available = not year and key in {"alameda", "berkeley"}
+                analyses[kind] = {
+                    "state": "ready" if available else "unavailable",
+                    "href": f"/{kind}/?" + urlencode({"dataset": "published:" + key}) if available else None,
+                    "detail": "Published analysis" if available else "No published analysis for this inspection",
+                    "finished_at": None,
+                }
+            rows.append({
+                "id": "published:" + fragment, "kept": "library", "expires_at": None,
+                "timestamp": None, "status": "complete",
+                "pdf": {"href": pdf_href, "filename": source["source_file"] if source else title,
+                        "pages": source["pages"] if source else None},
+                "dataset": {"state": "ready", "href": href, "defects": inspection["defects"],
+                            "detail": report.get("status") or ""},
+                "method": {"key": "B", "label": "Method B", "detail": METHOD_PAGES["B"][1], "href": href},
+                "analyses": analyses,
+            })
+    return rows
+
+
 @app.get("/api/my-runs")
 def my_runs(request: Request):
     owner, now, rows = session_owner(request), time.time(), []
@@ -1331,6 +1372,7 @@ def my_runs(request: Request):
             # A saved report's results are the same for everyone signed in, so they have no owner.
             analyses=ANALYSIS.latest("saved:" + run_id, None) if run_id in current else None,
             method=methods.get(run_id), importance=importance.get(run_id)))
+    rows.extend(published_method_b_rows())
     rows.sort(key=lambda r: -(r["timestamp"] or 0))
     return {"runs": rows, "temporary_minutes": incognito.TTL // 60}
 

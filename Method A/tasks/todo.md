@@ -1,5 +1,17 @@
 # Current Method A release
 
+## Include the eight published Method B datasets in My Runs — 2026-12-08
+
+- [x] Trace the My Runs listing and count the published Method B defect rows. Alameda has 1,166, Berkeley has 938, and DSNY 2020–2025 have 18, 15, 92, 141, 1,110 and 1,148 respectively. Total 4,628.
+- [x] Check in with the user before implementation. Approved December 8.
+- [x] Derive eight stable Method B entries from the published inspection metadata and expose them alongside Method A for team and client sign-ins. Keep temporary uploads scoped to their owner.
+- [x] Link each dataset to its Method B report and preselect the matching year for DSNY, including on refresh. Use verified source links and only show analysis links that resolve to the selected dataset.
+- [x] Verify all eight row counts, report and year links, library filters, and shared visibility in independent sessions. Check the existing Method A and private-run paths.
+
+### Review
+
+The authenticated API tests confirm both sign-ins receive the same eight published entries. A browser check of the eight-report release opened every Method B entry from the shared library, checked the source PDFs, reloaded each dataset, and exported all eight CSVs with the expected counts. The shared library also contains all eight Method A release reports. The configured Python suite passed 158 tests, and all 21 JavaScript tests passed.
+
 ## Publish incognito uploads — authorized 2026-11-17
 
 The user requests: “Push the incognito upload changes to both repos and deploy them to the live website.” This approves publication of the reviewed incognito implementation to personal `ARJUNVARMA2000/coastwise` (`Method A/`) and shared `prksyng54/msds-capstone` (`Method_A/`), followed by the existing personal-main CI-gated Railway deployment. Preserve concurrent changes, the eight-report dataset, authentication, team pages and the persistent volume. No paid inference is authorized for verification.

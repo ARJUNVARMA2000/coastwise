@@ -45,7 +45,7 @@ What a live run can and cannot say:
 
 ## My Runs
 
-**My Runs**, in the toolbar of every page, opens `/my-runs/`: one row per report run the visitor can open, newest first, read from `GET /api/my-runs`. The rows are the temporary runs made in this browser (Method B) and the runs saved to the team library (Method A). A team sign-in also sees library runs that failed or were replaced by a newer run of the same PDF; a client sign-in sees only the library reports it can open.
+**My Runs** opens `/my-runs/` and reads `GET /api/my-runs`. The shared library includes the eight Method A release reports and eight published Method B datasets. Alameda and Berkeley each have one Method B entry. Each DSNY entry opens the defects for its inspection year (2020–2025). Signed-in visitors can also open temporary runs from their own browser. The team sign-in can see failed and replaced saved runs.
 
 Each cell is a button to the page that shows that part of the run:
 

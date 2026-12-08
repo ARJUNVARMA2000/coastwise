@@ -1,7 +1,6 @@
 """My Runs: one row per report run the visitor can open, each cell linking to the page that shows it.
 
-Rows come from two places: the temporary Method B runs made in this browser, and the runs saved to the
-shared library (Method A). The model is mocked; the live analyses start their real child process.
+Rows include temporary uploads, saved uploads and published Method B inspections.
 """
 import time
 from pathlib import Path
@@ -26,14 +25,46 @@ def listed(client):
     return response.json()["runs"]
 
 
+def uploaded_runs(client):
+    return [r for r in listed(client) if not r["id"].startswith("published:")]
+
+
+def test_published_method_b_library_is_the_same_for_team_and_clients(signed):  # noqa: F811
+    login, _, _, _ = signed
+    expected = {"alameda": 1166, "berkeley": 938, "dsny/2020": 18, "dsny/2021": 15,
+                "dsny/2022": 92, "dsny/2023": 141, "dsny/2024": 1110, "dsny/2025": 1148}
+    team_rows = listed(login(TEAM))
+    client = login(CLIENT)
+    rows = listed(client)
+    assert team_rows == rows
+    assert [r["id"] for r in rows] == ["published:" + key for key in expected]
+    bundled = client.get("/method-b/data.json").json()["rows"]
+    for row in rows:
+        scope = row["id"].removeprefix("published:")
+        key, _, year = scope.partition("/")
+        href = "/method-b/#" + scope
+        assert row["kept"] == "library" and row["expires_at"] is None
+        assert row["method"]["key"] == "B" and row["method"]["href"] == href
+        assert row["dataset"]["state"] == "ready" and row["dataset"]["href"] == href
+        assert row["dataset"]["defects"] == expected[scope] == sum(
+            r["r"] == key and (not year or r["g"] == year) for r in bundled)
+        assert client.get(href).status_code == 200
+        for kind, cell in row["analyses"].items():
+            if year:
+                assert cell["state"] == "unavailable" and cell["href"] is None
+            else:
+                assert cell["state"] == "ready" and cell["href"] == f"/{kind}/?dataset=published%3A{key}"
+                assert client.get(cell["href"]).status_code == 200
+
+
 def test_a_temporary_run_is_listed_with_a_link_for_every_cell(live_app):  # noqa: F811
     client, _manager, _durable, pdf = live_app
-    assert listed(client) == []
+    assert uploaded_runs(client) == []
     upload(client, pdf)
-    assert listed(client) == [], "a file that has not been run is not a run"
+    assert uploaded_runs(client) == [], "a file that has not been run is not a run"
     before = time.time()
     run = method_b_run(client, pdf)
-    (row,) = listed(client)
+    (row,) = uploaded_runs(client)
     assert (row["id"], row["kept"], row["status"]) == (run, "temporary", "complete")
     assert before - 1 <= row["timestamp"] <= time.time() < row["expires_at"]
     assert row["method"]["label"] == "Method B" and row["method"]["href"] == "/method-b/"
@@ -60,7 +91,7 @@ def test_a_temporary_run_is_listed_with_a_link_for_every_cell(live_app):  # noqa
         "feature-importance": ("not_run", f"/feature-importance/?dataset=run%3A{run}")}
     assert run_analysis(client, "forecast", "run:" + run)["status"] == "complete"
     assert run_analysis(client, "feature-importance", "run:" + run)["status"] == "failed"
-    cells = listed(client)[0]["analyses"]
+    cells = uploaded_runs(client)[0]["analyses"]
     assert cells["forecast"]["state"] == "ready" and cells["forecast"]["detail"] == "1 graded row · 1 area scored"
     assert cells["forecast"]["finished_at"] >= before
     assert cells["feature-importance"]["state"] == "failed"
@@ -69,19 +100,19 @@ def test_a_temporary_run_is_listed_with_a_link_for_every_cell(live_app):  # noqa
 
     # Another browser is shown neither the row nor the PDF.
     stranger = TestClient(web.app)
-    assert listed(stranger) == [] and stranger.get(row["pdf"]["href"]).status_code == 404
+    assert uploaded_runs(stranger) == [] and stranger.get(row["pdf"]["href"]).status_code == 404
     # A source preview is not a run, and a deleted run leaves the list.
     wait(client, start(client, upload(client, pdf), preview=True))
-    assert [r["id"] for r in listed(client)] == [run]
+    assert [r["id"] for r in uploaded_runs(client)] == [run]
     assert client.delete(f"/api/runs/{run}", headers=HEADERS).status_code == 200
-    assert listed(client) == []
+    assert uploaded_runs(client) == []
 
 
 def test_saved_library_runs_are_listed_for_everyone_as_method_a(private_app):  # noqa: F811
     client, _manager, _durable, pdf = private_app
     first = start(client, upload(client, pdf, private=False))
     assert wait(client, first)["status"] == "complete"
-    (row,) = listed(client)
+    (row,) = uploaded_runs(client)
     assert (row["id"], row["kept"], row["expires_at"]) == (first, "library", None)
     assert row["method"]["label"] == "Method A" and row["method"]["href"] == "/extraction"
     assert row["dataset"]["state"] == "ready" and row["dataset"]["defects"] == 1
@@ -95,21 +126,21 @@ def test_saved_library_runs_are_listed_for_everyone_as_method_a(private_app):  #
     assert cells["feature-importance"]["detail"] == "Only 1 of its 1 defect rows carry a severity grade (30 are needed)"
     assert (cells["forecast"]["state"], cells["forecast"]["href"], cells["forecast"]["detail"]) == (
         "unavailable", None, "The forecast runs on Method B datasets only")
-    assert [r["id"] for r in listed(TestClient(web.app))] == [first], "the shared library is the same for every browser"
+    assert [r["id"] for r in uploaded_runs(TestClient(web.app))] == [first], "the shared library is the same for every browser"
 
     # A second saved run of the same PDF takes its place in the library; the first stays in the history.
-    second = start(client, upload(client, pdf, private=False))
+    second = start(client, upload(client, pdf, private=False), replace_version=first)
     assert wait(client, second)["status"] == "complete"
-    rows = {r["id"]: r for r in listed(client)}
-    assert set(rows) == {first, second} and listed(client)[0]["timestamp"] >= listed(client)[1]["timestamp"]
+    rows = {r["id"]: r for r in uploaded_runs(client)}
+    assert set(rows) == {first, second} and uploaded_runs(client)[0]["timestamp"] >= uploaded_runs(client)[1]["timestamp"]
     assert rows[second]["dataset"]["state"] == "ready"
     assert (rows[first]["dataset"]["state"], rows[first]["dataset"]["href"]) == ("hidden", None)
     assert rows[first]["dataset"]["detail"] == "A newer run of this PDF is the one shown in the library"
     # A temporary run of the same PDF sits beside them, newest first, without touching the library rows.
     temporary = method_b_run(client, pdf)
-    newest = listed(client)[0]
+    newest = uploaded_runs(client)[0]
     assert (newest["id"], newest["kept"]) == (temporary, "temporary")
-    assert {r["id"] for r in listed(client)} == {first, second, temporary}
+    assert {r["id"] for r in uploaded_runs(client)} == {first, second, temporary}
 
 
 def test_a_client_sign_in_sees_the_library_reports_it_can_open_and_no_more(signed):  # noqa: F811
@@ -117,11 +148,11 @@ def test_a_client_sign_in_sees_the_library_reports_it_can_open_and_no_more(signe
     team = login(TEAM)
     first = start(team, upload(team, pdf, private=False))
     assert wait(team, first)["status"] == "complete"
-    second = start(team, upload(team, pdf, private=False))
+    second = start(team, upload(team, pdf, private=False), replace_version=first)
     assert wait(team, second)["status"] == "complete"
-    assert {r["id"] for r in listed(team)} == {first, second}
+    assert {r["id"] for r in uploaded_runs(team)} == {first, second}
     client = login(CLIENT)
-    assert [(r["id"], r["dataset"]["state"]) for r in listed(client)] == [(second, "ready")]
+    assert [(r["id"], r["dataset"]["state"]) for r in uploaded_runs(client)] == [(second, "ready")]
     client.cookies.clear()
     assert client.get("/api/my-runs").status_code == 401
 

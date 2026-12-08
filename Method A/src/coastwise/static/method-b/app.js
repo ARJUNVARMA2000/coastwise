@@ -34,18 +34,17 @@ function options(sel, entries, allLabel, labeler) {
     entries.map(([k, n]) => `<option value="${esc(k)}">${esc(labeler(k) || "(blank)")} (${fmt(n)})</option>`).join("");
 }
 
-function selectReport(key, focus) {
+function selectReport(key, focus, year = "") {
   report = DATA.reports.find(r => r.key === key) || DATA.reports[0];
-  Object.assign(filters, { q: "", type: "", sev: "", year: "" });
+  Object.assign(filters, { q: "", type: "", sev: "", year: report.groups.some(g => g.id === year) ? year : "" });
   $("f-q").value = "";
   shown = PAGE;
   try { localStorage.setItem("cw-method-b-report", report.key); } catch (e) { /* storage blocked */ }
-  history.replaceState(null, "", "#" + report.key);
+  updateReportLink();
   renderTabs();
   $("d-withheld").hidden = !report.withheld;
   $("d-body").hidden = !!report.withheld;
   if (report.withheld) { if (focus) $("d-withheld-title").focus({ preventScroll: true }); return; }
-  renderSummary();
   options($("f-type"), counted(rowsOf(report.key), "t"), "All defects", nice);
   options($("f-sev"), counted(rowsOf(report.key), "s"), "Any severity", s => s);
   refresh();
@@ -59,10 +58,13 @@ function bar(label, n, max, tone, note) {
 }
 
 function renderSummary() {
-  const r = report, a = r.method_a;
+  const r = report.groups.find(g => g.id === filters.year) || report;
+  const a = r === report ? report.method_a : { ...r, defects: r.method_a_defects };
   const ratio = a.defects ? r.defects / a.defects : 0;
   const pct = a.pages_with_key_defects ? Math.round(100 * a.pages_also_in_a / a.pages_with_key_defects) : 0;
-  $("d-lead").textContent = ratio >= 1.15
+  $("d-lead").textContent = filters.year
+    ? `DSNY ${filters.year} · ${fmt(r.defects)} Method B defects`
+    : ratio >= 1.15
     ? `Method B found ${ratio.toFixed(1)}× as many defects as Method A`
     : `Method B and Method A found a similar number of defects`;
   const older = a.status === "placeholder" ? "older run" : "";
@@ -81,13 +83,16 @@ function renderSummary() {
   const where = r.from_tables != null
     ? `${fmt(r.from_tables)} of Method B's defects come from tables and pile forms. Method A uses embedded PDF text; table reading order can limit extraction.`
     : `The same fenders and piles are inspected every year, so a defect can be followed over time.`;
-  const status = r.status === "in review"
+  const status = report.status === "in review"
     ? `<span class="tag wait">In review</span>`
-    : `<span class="tag ok">Spot-checked</span> ${esc(r.status_note || "")}`;
+    : `<span class="tag ok">Spot-checked</span> ${esc(report.status_note || "")}`;
   $("d-sub").innerHTML = `${esc(where)}<br>${status}`;
 
-  $("d-years-wrap").hidden = !r.groups.length;
-  if (r.groups.length) renderYears();
+  $("d-years-wrap").hidden = !report.groups.length;
+}
+
+function updateReportLink() {
+  history.replaceState(null, "", "#" + report.key + (filters.year ? "/" + filters.year : ""));
 }
 
 function renderYears() {
@@ -99,6 +104,7 @@ function renderYears() {
       <td class="numeric">${fmt(g.defects)}</td><td class="numeric">${fmt(g.method_a_defects)}</td></tr>`).join("") + `</tbody>`;
   $("d-years").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
     filters.year = filters.year === b.dataset.y ? "" : b.dataset.y;
+    updateReportLink();
     shown = PAGE; refresh();
   }));
 }
@@ -156,6 +162,7 @@ function renderRows() {
 }
 
 function refresh() {
+  renderSummary();
   $("f-type").value = filters.type; $("f-sev").value = filters.sev;
   $("f-clear").hidden = !active();
   if (report.groups.length) renderYears();
@@ -165,6 +172,7 @@ function refresh() {
 
 function clearFilters() {
   Object.assign(filters, { q: "", type: "", sev: "", year: "" });
+  updateReportLink();
   $("f-q").value = ""; shown = PAGE; refresh();
 }
 
@@ -211,6 +219,11 @@ fetch("data.json", { credentials: "same-origin" })
     if (!start) { try { start = localStorage.getItem("cw-method-b-report") || ""; } catch (e) { start = ""; } }
     $("loading").hidden = true;
     $("content").hidden = false;
-    selectReport(start, false);
+    const [key, year] = start.split("/");
+    selectReport(key, false, year);
+    window.addEventListener("hashchange", () => {
+      const [nextKey, nextYear] = location.hash.slice(1).split("/");
+      if (DATA.reports.some(r => r.key === nextKey)) selectReport(nextKey, false, nextYear);
+    });
   })
   .catch(err => { $("loading").hidden = true; $("load-error").hidden = false; $("load-error").textContent = err.message; });
