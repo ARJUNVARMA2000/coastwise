@@ -65,9 +65,11 @@ FORM_POSTS = {"/login", "/client-setup", "/client-password", "/client-access/lin
 
 # Fixed run settings for client sessions. Method B also raises output, request and runtime limits itself
 # (method_b_layout.MAX_OUTPUT_TOKENS etc.). Both client billing modes use the same cost cap.
+# Saved runs share the reader, reasoning, output and cost settings (SAVED_RUN_KEYS).
 CLIENT_RUN_SETTINGS = {"workflow": "scoring", "extraction_mode": "method_a_one_shot", "reader": "layout",
                        "max_usd": 5.0, "reasoning_effort": "high", "chunk_chars": ScoringWebConfig.chunk_chars,
                        "max_output_tokens": method_a_one_shot.HIGH_REASONING_OUTPUT_TOKENS}
+SAVED_RUN_KEYS = ("reader", "reasoning_effort", "max_output_tokens", "max_usd")
 
 
 def release_sources() -> set[str]:
@@ -641,8 +643,8 @@ async def start_run(job_id: str, request: Request, config: str = Form(...), api_
                 raise ValueError("Choose DeepSeek V4.1 Flash 1017 or Claude Opus 5.5 for a temporary run")
             options = {**CLIENT_RUN_SETTINGS, "pages": options["pages"], "model": model,
                        "provider": TEMPORARY_PROVIDERS[model]}
-        elif options.get("reasoning_effort", "none") != "none":
-            raise ValueError("Reasoning effort is fixed for this sign-in")
+        else:
+            options = {**options, **{name: CLIENT_RUN_SETTINGS[name] for name in SAVED_RUN_KEYS}}
         run_config = parse_run_config(options)
         contract = None if isinstance(run_config, ScoringWebConfig) else load_contract(os.getenv("COASTWISE_CONTRACT") or None)
     except (ValueError, TypeError, KeyError) as exc:
@@ -669,9 +671,6 @@ async def start_run(job_id: str, request: Request, config: str = Form(...), api_
         # The shared library shows the newest saved run per PDF, so a test run would replace the release report.
         raise HTTPException(409, "This PDF is a release report in the shared library. Choose Temporary run "
                                  "so the release version stays on the site.")
-    if method_b and not private:
-        # Method B is the internal comparison path: its results never enter the saved Method A library.
-        raise HTTPException(400, "Choose Temporary run for Method B")
     if private:
         directory = PRIVATE.create(run_id, request.cookies.get(incognito.COOKIE), busy=True,
                                    group=PRIVATE.entries[job_id].group)
@@ -1276,8 +1275,8 @@ def my_run_row(job: dict, *, temporary: bool, directory: Path, shown: bool, hidd
         elif temporary and not live_analysis.usable_run(job):
             cell["detail"] = "Runs on Method B datasets only"
         elif not temporary and kind != "feature-importance":
-            # The Forecast page reads Method B datasets; a saved report is offered on Feature importance only.
-            cell["detail"] = "The forecast runs on Method B datasets only"
+            # The Forecast page does not list saved reports; they are offered on Feature importance only.
+            cell["detail"] = "The forecast does not run on saved reports"
         elif not temporary and not (importance or {}).get("available"):
             reason = (importance or {}).get("reason") or "this report's rows cannot support the analysis"
             cell["detail"] = reason[:1].upper() + reason[1:]

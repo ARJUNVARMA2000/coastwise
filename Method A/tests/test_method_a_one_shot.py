@@ -5,6 +5,7 @@ import json
 import pymupdf
 import pytest
 
+from coastwise import live_analysis
 from coastwise import method_a_one_shot as ma
 from coastwise.provider import ModelError
 
@@ -118,7 +119,42 @@ def test_numeric_grade_requires_registered_supported_rule(tmp_path, change):
     result, client = run(tmp_path, answer)
     assert len(client.calls) == 1
     assert result["defects"][0]["assessment"]["grade"] is None
-    assert ma.to_tables(result)["defects"][0]["damage_label"] == "uncertain"
+    defect = ma.to_tables(result)["defects"][0]
+    assert (defect["grading_status"], defect["assessment_basis"]) == ("estimated", "model_estimate")
+    assert defect["damage_grade"] == answer["defects"][0]["grade"] and not defect["assessment_rule_id"]
+    assert defect["assessment_missing_information"].startswith("Not verified: ")
+
+
+@pytest.mark.parametrize("rating,grade,rule,expected", [
+    ("MD", 4, "steel.perforation", ("mapped", 2)),
+    ("Poor", 4, "steel.perforation", ("graded", 4)),
+    ("Poor", 3, "", ("estimated", 3)),
+    ("", None, "", ("insufficient_evidence", None)),
+])
+def test_grade_comes_from_inspector_code_then_checks_then_model(tmp_path, rating, grade, rule, expected):
+    answer = payload()
+    answer["defects"][0].update(rating=rating, grade=grade, rule_id=rule)
+    result, _ = run(tmp_path, answer)
+    tables = ma.to_tables(result)
+    defect, = tables["defects"]
+    assert (defect["grading_status"], defect["damage_grade"]) == expected
+    assert defect["severity"] == (rating or "NR")
+    assert any(r["code"] == "uncertain_grade" for r in tables["review"]) == (expected[1] is None)
+    if rating == "MD":
+        assert defect["assessment_ambiguity"].startswith("The model graded this 4 Severe.")
+    # The analyses read inspector codes and verified grades, never the unverified estimates.
+    analysed = live_analysis.row_grade(defect)[0]
+    assert analysed == (None if expected[0] == "estimated" else expected[1])
+
+
+@pytest.mark.parametrize("grades,kept", [((2, 3), 3), ((3, 2), 3), ((None, 2), 2), ((2, None), 2)])
+def test_repeated_mentions_keep_the_more_severe_model_grade(tmp_path, grades, kept):
+    answer = payload()
+    first = answer["defects"][0]
+    answer["defects"] = [{**first, "grade": grade, "rule_id": ""} for grade in grades]
+    result, _ = run(tmp_path, answer)
+    defect, = result["defects"]
+    assert defect["grade"] == kept
 
 
 def test_original_rating_preserved_separately_and_unsupported_rating_flagged(tmp_path):

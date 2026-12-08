@@ -1,6 +1,6 @@
 # Coastwise · Method A
 
-Two PDF readers share this app and its output tables: Method A (native text, used by the saved library) and Method B (layout-aware, used by temporary runs). Each run's `manifest.csv` names its method. The value `method-a-one-shot-1` names the shared table format. A preview or a run that extracts nothing produces no result tables.
+Two PDF readers share this app and its output tables: Method A (native text, used by earlier saved reports) and Method B (layout-aware with OCR, used by every new upload). Each run's `manifest.csv` names its method. The value `method-a-one-shot-1` names the shared table format. A preview or a run that extracts nothing produces no result tables.
 
 Extract concise, source-linked findings from native-text PDF inspection reports.
 
@@ -32,13 +32,13 @@ Both Model pages open on the published results and can run their analysis now on
 Both pages have the same heading: the title on the left and a **Dataset** menu on the right, with a line about the chosen dataset under it. A dataset is greyed out, with the reason listed under the menu, when the analysis cannot run on it.
 
 - **Feature importance** lists the browser's own temporary Method B runs (complete or partial, until they expire), the published Method B datasets, and the saved reports that the Method A page lists. The published datasets analyzed in advance (Alameda and Berkeley) open at once; choosing any other dataset runs the analysis on it. A saved report needs 30 defect rows with a severity grade and more than one severity.
-- **Forecast** lists the browser's own temporary Method B runs, the three structures forecast in advance (Southwest Brooklyn MTS from its saved Method A history, Alameda and Berkeley from their Method B rows) and the published Method B datasets. A structure forecast in advance opens at once; choosing a temporary run forecasts it now. The menu replaces the earlier Structure menu and run button. Saved Method A reports are not listed: the forecast reads Method B datasets only. Under the status bar the page still lists the person's temporary reports, each with a link to its extracted findings.
+- **Forecast** lists the browser's own temporary Method B runs, the three structures forecast in advance (Southwest Brooklyn MTS from its saved Method A history, Alameda and Berkeley from their Method B rows) and the published Method B datasets. A structure forecast in advance opens at once; choosing a temporary run forecasts it now. The menu replaces the earlier Structure menu and run button. Saved reports are not listed. Under the status bar the page still lists the person's temporary reports, each with a link to its extracted findings.
 
 The analyses are the published ones: `coastwise.forecasting` and `coastwise.defect_importance` hold the code, and `scripts/build_forecast.py` and `scripts/analyze_defect_importance.py` call the same modules to rebuild the published files. Each live run is a short-lived child process (`python -m coastwise.live_analysis <kind>`), at most two at a time, stopped after four minutes. A result is kept in memory only. A temporary run's result is tied to the browser that owns the run and is dropped when the run is deleted or expires; the result for a published dataset or a saved report is shared, like the dataset, and is dropped after an hour. Nothing is written to the library and no model is called.
 
 What a live run can and cannot say:
 
-- **Grade.** A row's grade is the inspector's code when the row carries one, otherwise the project grade Method B assigned. Rows with neither, and rows marked historical, repaired or proposed, are left out and counted on the page.
+- **Grade.** A row's grade is the inspector's code when the row carries one, otherwise the verified project grade. Unverified model estimates are not used. Rows with neither, and rows marked historical, repaired or proposed, are left out and counted on the page.
 - **Forecast.** One upload is one inspection, so nothing links it to an earlier one. The rates fitted on `static/forecast/training_pairs.csv` are applied unchanged, as for Alameda and Berkeley. The page opens the result with a warning block saying so: the forecast uses deterioration rates learned from other structures, and the structure needs a second inspection from a different point in time for more accurate results. It also shows 0 linked tracks. Uploads are not linked to each other or to saved reports, so a second upload of the same structure is forecast on its own and carries the same warning. An inspection year missing from the report is taken as the current year and noted.
 - **Feature importance.** Needs at least 30 graded rows, more than one severity and more than one bent or element; otherwise the page says why there is no result. Live runs use 30 resamples instead of the 200 behind the published reports, so intervals and rank stability are rougher; the page states this.
 - **DSNY** is listed but not available: it is a multi-year series and these analyses read one inspection per report.
@@ -58,7 +58,7 @@ Each cell is a button to the page that shows that part of the run:
 | Method | The Method A or Method B page |
 | Feature importance, Forecast | That analysis for the run: **Run now** before it has been run, **View results** with a one-line summary once it has, **Try again** with the reason when it gave no result |
 
-A temporary run offers both analyses. A saved library run offers Feature importance when enough of its rows carry a severity grade (the same rule as the Dataset menu on that page) and says why otherwise; the forecast reads Method B datasets only. Nothing is recorded for this list: a temporary run leaves it when the run expires (one hour after processing) or is deleted, and after a server restart only the library rows remain.
+A temporary run offers both analyses. A saved library run offers Feature importance when enough of its rows carry a severity grade (the same rule as the Dataset menu on that page) and says why otherwise; the forecast does not run on saved reports. Nothing is recorded for this list: a temporary run leaves it when the run expires (one hour after processing) or is deleted, and after a server restart only the library rows remain.
 
 ## Method B and Answer key pages
 
@@ -70,7 +70,7 @@ The current Method A library is separate from these static snapshots. This relea
 
 Sign in with the team password to browse the full library. Choose **Upload report** and select a PDF. **Temporary run** is the default. Choose DeepSeek V4.1 Flash 1017 or Claude Opus 5.5 and select **Extract and grade defects**. Open a finding’s citation to inspect the PDF page, or use **Download inspection** for CSV, JSON, Excel and ZIP exports. **Preview source** opens the PDF without calling a model.
 
-Temporary uploads use Method B and belong to the uploading browser session. Results expire one hour after processing finishes. **Delete now** ends access immediately and removes the related upload, previews and results once active processing and downloads finish. A server restart discards temporary sessions. To keep a report for the team, choose **Save to team library** before selecting the file. This runs Method A with workspace billing. A temporary copy of a library PDF has its own result.
+Temporary uploads use Method B and belong to the uploading browser session. Results expire one hour after processing finishes. **Delete now** ends access immediately and removes the related upload, previews and results once active processing and downloads finish. A server restart discards temporary sessions. To keep a report for the team, choose **Save to team library** before selecting the file. This runs Method B with workspace billing, DeepSeek, high reasoning and a $5 per-report cap. A temporary copy of a library PDF has its own result.
 
 The results show which pages were processed and which model the provider returned. **No pages were extracted** means that no selected page completed extraction. The failed run shows the known cause and has no findings downloads. **No findings found** includes the processed page count. Partial results identify coverage gaps.
 
@@ -90,7 +90,7 @@ The saved showcase opens without model calls. The DSNY 2020–2025 high-reasonin
 
 Each report opens as one report, retaining its physical sections/components, measurements, source-stated ratings, provisional project grades or uncertainty, and exact PDF quotations. CSV, JSON, Excel and ZIP use the same saved records.
 
-Native text cannot interpret image-only pages, photographs or unreliable table reading order. Some appendix text is garbled. Repeated mentions, measurement-kind errors and rating/repair scope errors remain; inspect the source before quantitative use. Unsupported project grades remain uncertain. Missing or ungraded findings never imply sound condition.
+Native text cannot interpret image-only pages, photographs or unreliable table reading order. Some appendix text is garbled. Repeated mentions, measurement-kind errors and rating/repair scope errors remain; inspect the source before quantitative use. Each defect's project grade names its source: the inspector's code, a verified rule, or an unverified model estimate, in that order. A row with none of these remains uncertain. Missing or ungraded findings never imply sound condition.
 
 Long pile schedules and laboratory appendices can combine multiple member IDs or include material-test and repair observations. Record counts are not counts of unique damaged members. Publication does not certify extraction or engineering accuracy. No OCR, vision, separate grader/judge or model repair stage is added.
 

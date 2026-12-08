@@ -41,16 +41,18 @@ function configureStorage() {
     : 'Anyone signed in to the team library can open this PDF and its saved results.';
   $('workflowHint').textContent = temporary
     ? 'Method B reads tables and scanned pages. Both models use high reasoning, up to $5 per report.'
-    : 'Method A reads native PDF text. Scanned and image-only findings may be missed.';
+    : 'Method B reads tables and scanned pages. Saved runs use high reasoning, up to $5 per report.';
   $('browserKey').hidden = temporary ? !settings.own_key_required : settings.hosted;
   $('keyHint').textContent = temporary
     ? (settings.own_key_required ? 'Enter your OpenRouter key for this temporary run.' :
       settings.temporary_key_configured ? 'Temporary extractions use the pilot budget.' : 'A pilot key is required for extraction. Source preview is free.')
     : (settings.has_server_key ? 'Saved extractions use the workspace key.' : 'An OpenRouter key is required for extraction.');
-  for (const id of ['provider', 'maxUsd', 'maxTokens', 'maxRequests', 'chunkChars']) $(id).disabled = temporary;
+  for (const id of ['provider', 'chunkChars']) $(id).disabled = temporary;
+  // The server fixes these for every upload.
+  for (const id of ['maxUsd', 'maxTokens', 'maxRequests']) $(id).disabled = true;
   $('provider').value = temporary ? ($('model').value === METHOD_A_MODEL ? '' : 'anthropic') : settings.default_provider;
-  $('maxUsd').value = temporary ? fixed.max_usd : 1;
-  $('maxTokens').value = temporary ? fixed.max_output_tokens : settings.scoring_defaults.max_output_tokens;
+  $('maxUsd').value = fixed.max_usd;
+  $('maxTokens').value = fixed.max_output_tokens;
   $('chunkChars').value = temporary ? fixed.chunk_chars : settings.scoring_defaults.chunk_chars;
   if (!temporary) $('model').value = METHOD_A_MODEL;
   setBusy(busy);
@@ -73,7 +75,7 @@ async function upload(file) {
   } catch (e) { error(e.message); } finally { setBusy(false); }
 }
 function config() {
-  return {workflow:'scoring', extraction_mode:'method_a_one_shot', reader:temporaryMode() ? 'layout' : 'native',
+  return {workflow:'scoring', extraction_mode:'method_a_one_shot', reader:'layout',
     full_schema:false, model:$('model').value,
     provider:$('provider').value.trim(),system_prompt:$('systemPrompt').value,pages:$('pages').value,
     chunk_chars:Number($('chunkChars').value),max_usd:Number($('maxUsd').value),

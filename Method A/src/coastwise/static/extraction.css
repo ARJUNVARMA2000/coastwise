@@ -104,6 +104,7 @@ button.x-chip:hover { background: #dff0f4; }
 .x-legend [data-grade="3"], .x-grade[data-grade="3"] { background: #f8e7d5; color: #854715; border-color: #e7c39d; }
 .x-legend [data-grade="4"], .x-grade[data-grade="4"] { background: #f8e2e0; color: #862d2a; border-color: #e6b6b2; }
 .x-grade[data-grade="failed"] { background: #f8e2e0; color: #862d2a; }
+.x-grade[data-basis="estimated"] { border-style: dashed; border-color: currentColor; }
 .x-arrow { color: var(--muted); font-size: .8rem; }
 .x-main .toolbar { gap: .45rem .65rem; }
 .x-main .toolbar input, .x-main .toolbar select { min-width: 0; width: 100%; max-width: 15rem; background: var(--paper); color: var(--navy); }

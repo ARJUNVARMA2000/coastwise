@@ -15,6 +15,10 @@ from openpyxl.utils import get_column_letter
 from . import four_table as ft
 
 WORKBOOK_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+GRADE_NOTE = """grading_status in defects.csv says where each project grade comes from: mapped (the inspector's own
+severity code), graded (a registered rule with locally checked component/material evidence), estimated
+(the model's unverified judgement) or insufficient_evidence (no grade). Original report ratings remain
+separate. Grades are provisional, not engineering review."""
 ONE_SHOT_README = """# Method A defect extraction
 
 Native PDF text → bounded chunks → one extraction-and-grade request per chunk → local checks.
@@ -26,8 +30,7 @@ The linked tables are an output format. defects.csv retains finding, component/l
 measurements in their original units, original rating/scale, project grade or uncertainty and
 a short reason. measurements.csv and citations.csv resolve measurements and supporting
 quotations by ID and absolute one-based PDF page. Shared context is stored on component rows.
-Numeric project grades require a registered rule and locally checked component/material
-evidence. Original report ratings remain separate. Grades are provisional, not engineering review.
+""" + GRADE_NOTE + """
 
 CSV, JSON and Excel contain the same records. List/object CSV cells use JSON. Native quote
 matching establishes text presence, not completeness or semantic ownership. Larger/dense reports
@@ -46,7 +49,7 @@ never imply sound condition.
 Method B shares its table format with Method A. The version value method-a-one-shot-1 in these
 files names that shared format; the method column in manifest.csv names the method that ran.
 
-""" + ONE_SHOT_README.split("\n\n", 3)[3]
+""" + GRADE_NOTE + "\n\n" + ONE_SHOT_README.rsplit("\n\n", 1)[1]
 METADATA_COLUMNS = ["origin", "dataset_version", "run_id"]
 EXTRA_COLUMNS = {
     "defects": ["model_returned", "reasoning_effort"],

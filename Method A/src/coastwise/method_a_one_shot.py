@@ -24,6 +24,7 @@ from . import method_a_rules as rules
 from .baseline import ASSETS, digest, save_json
 from .config import DEFAULT_EXTRACTION_CHUNK_CHARS, server_key
 from .defects import array, enum, obj
+from .live_analysis import code_grade
 from .models import FLASH, OPUS
 from .provider import ModelError, OpenRouter, parse_completion
 
@@ -160,13 +161,16 @@ def system_prompt() -> str:
         "Each defect references one context and its supporting evidence; retain concise finding, location, "
         "original report rating AND its original scale at defect scope, with original measurement values/units. "
         "Use empty strings for absent source fields; do not infer ratings from parent condition or project grade. "
-        "Measurements must cite their own value/unit and correct member, never a nearby row. Grade is 1 Minor, "
-        "2 Moderate, 3 Advanced, 4 Severe, or null (uncertain). A numeric grade needs an applicable registered "
-        "rule_id below and grade_evidence covering finding, material and required measurements. Preserve source "
-        "ratings separately; a source condition number is not a project damage grade. Unregistered criteria, "
-        "unknown material/ownership, unsupported thresholds, ambiguous values or missing units require null "
-        "and a short reason. Missing findings/grades never imply sound condition. Do not repair or speculate "
-        "about scans or interleaved layouts: state limitations. Keep reasons short.\n\nREGISTERED RULES:\n"
+        "Measurements must cite their own value/unit and correct member, never a nearby row. Give EVERY damage "
+        "finding a grade: 1 Minor, 2 Moderate, 3 Advanced or 4 Severe, judged from the element thresholds and "
+        "system indicators in the rubric below. When a registered rule applies, also give its rule_id and "
+        "grade_evidence covering finding, material and required measurements. Otherwise leave rule_id and "
+        "grade_evidence empty and still give your best grade. In reason, state in one short sentence what the "
+        "grade rests on, including any assumed material, size or extent. When two grades are equally supported, "
+        "choose the more severe. Use null only when the record describes no damage. Preserve source ratings "
+        "separately; a source condition number is not a project damage grade, though it may inform your "
+        "judgement. Missing findings/grades never imply sound condition. Do not repair or speculate about scans "
+        "or interleaved layouts: state limitations. Keep reasons short.\n\nREGISTERED RULES:\n"
         + registry + "\n\nEXISTING DETERIORATION RUBRIC:\n" + (ASSETS / "rubric.txt").read_text()
     )
 
@@ -498,6 +502,9 @@ def merge_chunks(entries: list[dict], pages: list[dict]) -> dict:
             if matched is not None:
                 target = defects[matched]
                 target["evidence"] = list(dict.fromkeys([*target["evidence"], *row["evidence"]]))
+                # Differing model grades for one finding keep the more severe, as the rubric asks of ties.
+                if row["grade"] is not None and (target["grade"] is None or row["grade"] > target["grade"]):
+                    target.update(grade=row["grade"], reason=row["reason"])
                 if target["assessment"]["grade"] != assessment["grade"]:
                     target["assessment"] = {"grade": None, "status": "insufficient_evidence", "rule_id": "",
                                             "reason": "Repeated mentions have inconsistent grading support.",
@@ -698,6 +705,38 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
     return result
 
 
+def _row_grade_fields(raw: dict) -> dict:
+    """The grade a defect row shows and where it comes from.
+
+    The inspector's own severity code comes first, then a grade that passed the local checks, then the
+    model's unchecked estimate. ``grading_status`` names which one it is.
+    """
+    assessment = raw["assessment"]
+    proposed = raw.get("grade") if raw.get("grade") in LABELS else None
+    reason = (raw.get("reason") or "").strip()
+    rule_id, ambiguity, missing = "", "", ""
+    coded, code = code_grade(raw["rating"])
+    if coded:
+        grade, status, basis, confidence = coded, "mapped", "direct_scale_mapping", "provisional"
+        rationale = f"From the inspector's own severity code {code}."
+        if proposed and proposed != coded:
+            ambiguity = f"The model graded this {proposed} {LABELS[proposed]}. {reason}".strip()
+    elif assessment["grade"]:
+        grade, status, basis, confidence = assessment["grade"], "graded", "rubric_assessment", "provisional"
+        rationale, rule_id = assessment["reason"], assessment["rule_id"]
+    elif proposed:
+        grade, status, basis, confidence = proposed, "estimated", "model_estimate", "low"
+        rationale = reason or "The model gave no reason."
+        missing = "Not verified: " + assessment["reason"]
+    else:
+        grade, status, basis, confidence = None, "insufficient_evidence", "insufficient_evidence", "low"
+        rationale = missing = assessment["reason"]
+    return {"grading_status": status, "damage_grade": grade, "damage_label": LABELS.get(grade, "uncertain"),
+            "assessment_basis": basis, "assessment_rule": rules.RULES.get(rule_id, (None, ""))[1],
+            "assessment_rule_id": rule_id, "assessment_rationale": rationale, "assessment_confidence": confidence,
+            "assessment_ambiguity": ambiguity, "assessment_missing_information": missing}
+
+
 def to_tables(result: dict) -> dict:
     """Project concise results to the existing linked tables, without model calls."""
     tables = {name: [] for name in ft.COLUMNS}
@@ -786,6 +825,7 @@ def to_tables(result: dict) -> dict:
             cites("measurements", mid, "value", m["evidence"], m["value"])
             cites("measurements", mid, "unit", m["evidence"], m["unit"])
             measurement_text.append(f'{m["property"]}: {m["value"]} {m["unit"]}'.strip())
+        graded = _row_grade_fields(raw)
         row = {"defect_id": identity, "obs_id": obs["obs_id"], "inspection_id": obs["inspection_id"],
             "component_id": obs["component_id"], "defect_category": raw["category"], "defect_type": raw["kind"] or "NR",
             "severity": raw["rating"] or "NR", "severity_scale": raw["rating_scale"] or "NR", "location": raw["location"] or "NR",
@@ -794,12 +834,7 @@ def to_tables(result: dict) -> dict:
             "rating_association": "verified" if rating_verified else "unresolved", "material": context["material"] or "NR", "material_grade": "NR",
             "structural_role": "NR", "table_context": {}, "measurements": "; ".join(measurement_text),
             "source_pages": ", ".join(map(str, sorted({evidence[r]["page"] for r in refs if r in evidence}))),
-            "grading_status": assessment["status"], "damage_grade": assessment["grade"],
-            "damage_label": LABELS.get(assessment["grade"], "uncertain"), "assessment_basis": "rubric_assessment" if assessment["grade"] else "insufficient_evidence",
-            "assessment_rule": rules.RULES.get(assessment["rule_id"], (None, ""))[1], "assessment_rule_id": assessment["rule_id"],
-            "assessment_rationale": assessment["reason"], "assessment_evidence": grade_ids,
-            "assessment_confidence": "provisional" if assessment["grade"] else "low", "assessment_ambiguity": "",
-            "assessment_missing_information": "" if assessment["grade"] else assessment["reason"], "assessment_conversions": [],
+            **graded, "assessment_evidence": grade_ids, "assessment_conversions": [],
             "grading_model": result["config"]["model"], "grading_version": VERSION, **model_details,
             "grading_prompt_sha256": result["prompt_sha256"], "grading_rubric_sha256": digest((ASSETS / "rubric.txt").read_bytes()),
             "grading_rules_sha256": digest(json.dumps(rules.RULES, sort_keys=True)), "grading_input_sha256": sha}
@@ -817,7 +852,7 @@ def to_tables(result: dict) -> dict:
             tables["review"].append({"source_file": source, "table": "defects", "row_id": identity,
                                     "field": "severity", "code": "unverified_report_rating",
                                     "message": "The proposed original rating or scale lacks verified source support; review its scope."})
-        if not assessment["grade"]:
+        if not graded["damage_grade"]:
             tables["review"].append({"source_file": source, "table": "defects", "row_id": identity,
                                     "field": "damage_grade", "code": "uncertain_grade", "message": assessment["reason"]})
     tables["structures"] = list(structures.values())

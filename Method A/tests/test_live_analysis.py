@@ -311,14 +311,14 @@ def test_published_datasets_run_live_and_bad_requests_are_refused(live_app):
 
 def test_saved_reports_are_listed_and_analyzed_for_everyone_signed_in(live_app):
     client, _manager, _durable, pdf = live_app
-    saved = start(client, upload(client, pdf, private=False))  # Method A, saved to the shared library
+    saved = start(client, upload(client, pdf, private=False))  # saved to the shared library
     assert wait(client, saved)["status"] == "complete"
     dataset = "saved:" + saved
     listed = client.get("/api/analysis/datasets", params={"kind": "feature-importance"}).json()["datasets"]
     assert [d["id"] for d in listed] == ["published:alameda", "published:berkeley", "published:dsny", dataset]
     entry = listed[-1]
     assert (entry["group"], entry["label"], entry["defects"], entry["graded"]) == ("saved", "private-inspection.pdf", 1, 1)
-    assert entry["detail"] == "1 defect rows · 1 with a severity grade · saved Method A report"
+    assert entry["detail"] == "1 defect rows · 1 with a severity grade · saved Method B report"
     # One graded row cannot support a feature-importance model, so the menu does not offer the run.
     assert not entry["available"]
     assert entry["reason"] == "only 1 of its 1 defect rows carry a severity grade (30 are needed)"

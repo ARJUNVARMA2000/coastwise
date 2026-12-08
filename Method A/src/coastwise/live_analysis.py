@@ -90,7 +90,7 @@ def published_dataset(key: str) -> tuple[dict | None, str]:
 
 RUN_COLUMNS = {
     "defects": ("defect_id", "obs_id", "defect_category", "defect_type", "severity", "location", "findings_text",
-                "temporal_status", "material", "source_pages", "damage_grade"),
+                "temporal_status", "material", "source_pages", "damage_grade", "grading_status"),
     "component_observations": ("obs_id", "component_name", "material"),
     "measurements": ("defect_id", "property", "value", "unit", "value_number", "upper"),
     "inspections": ("inspection_id", "report_year"),
@@ -126,18 +126,29 @@ def run_payload(tables: dict, *, run_id: str, filename: str, title: str = "", sa
                        for name, columns in RUN_COLUMNS.items()}}
 
 
+def code_grade(severity) -> tuple[int | None, str]:
+    """(grade 1-4, the code) for the inspector's own severity code in a rating, or (None, "") without one."""
+    raw = _text(severity)
+    if match := SEVERITY_RE.fullmatch(raw) or CODE.search(raw):
+        return SEVERITY_GRADE[match.group(1)], match.group(1)
+    return None, ""
+
+
 def row_grade(defect: dict) -> tuple[int | None, str, str]:
     """(grade 1-4, where the grade comes from, why the row is left out) for one extracted defect row.
 
     The grade is the inspector's own severity code when the row has one (MN, MD, MJ, SV), otherwise the project
-    damage grade assigned during extraction. Rows the report describes as past, repaired or proposed, and rows
-    with neither grade, get none.
+    damage grade assigned during extraction, unless that grade is only a model estimate. Rows the report
+    describes as past, repaired or proposed, and rows with neither grade, get none.
     """
-    raw, status = _text(defect.get("severity")), defect.get("temporal_status") or "current"
+    status = defect.get("temporal_status") or "current"
     if status in INACTIVE:
         return None, "", INACTIVE[status]
-    if match := SEVERITY_RE.fullmatch(raw) or CODE.search(raw):
-        return SEVERITY_GRADE[match.group(1)], "code", ""
+    if grade := code_grade(defect.get("severity"))[0]:
+        return grade, "code", ""
+    if defect.get("grading_status") == "estimated":
+        # An unverified model estimate is shown on the extraction page but never enters the analyses.
+        return None, "", "no inspector code, and the project grade is an unverified model estimate"
     if defect.get("damage_grade") in (1, 2, 3, 4):
         return int(defect["damage_grade"]), "project", ""
     return None, "", "no inspector code and no project damage grade"
