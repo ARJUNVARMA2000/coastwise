@@ -1,13 +1,22 @@
-// Render the defect-level analysis of the Method B rows as inline SVG.
-// Data: defect_importance.json, built by scripts/analyze_defect_importance.py from method-b/data.json, or the
-// result of a live run on one Method B dataset (live-results.js, POST /api/analysis/feature-importance).
-// Both have the same shape; state.live holds the live run's job, or null for the published analysis.
+// Render the defect-level analysis of one dataset's defect rows as inline SVG.
+// The Dataset menu lists the defect datasets the site holds (GET /api/analysis/datasets): the published
+// Method B datasets, the saved reports of the Method A page, and this browser's temporary runs.
+// Data: defect_importance.json, built in advance by scripts/analyze_defect_importance.py from
+// method-b/data.json, or the result of a live run on the chosen dataset (live-results.js,
+// POST /api/analysis/feature-importance). Both have the same shape; state.live holds the live run's job, or
+// null for an analysis made in advance. state.shown is the id of the dataset on screen.
 "use strict";
 
 const DATA_URL = "./defect_importance.json";
 const LEVELS = [1, 2, 3, 4];
 const PUBLISHED_RESAMPLES = 200;
-const state = { data: null, report: null, model: "all", feature: null, live: null };
+const REMEMBER = "cw-feature-importance-report";
+// Menu sections, in order. "shown" holds the dataset on screen when the list no longer has it (an expired run).
+const GROUPS = [["shown", "Showing now"], ["temporary", "Your temporary runs (this browser)"],
+  ["published", "Published Method B datasets"], ["saved", "Saved reports on this site"]];
+const state = { data: null, report: null, model: "all", feature: null, live: null, datasets: [], shown: "" };
+let published = null;  // defect_importance.json: the analyses made in advance
+let live = null;       // the run controls of live-results.js
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (v, d = 2) => (v === null || v === undefined || Number.isNaN(v) ? "—" : Number(v).toFixed(d));
@@ -59,11 +68,12 @@ function renderHeader() {
   const r = state.report, d = state.data;
   const excluded = r.n_rows - r.n_analyzed;
   const waiting = d.withheld.map((w) => `${esc(w.name)} (${esc(w.status)})`).join(", ");
-  const origin = r.live ? "Method B run on this site" : esc(r.firm || "firm not recorded");
-  $("scopeNote").innerHTML = `${esc(r.title)} · ${origin}, ${esc(r.edition)}. Each report is analyzed on its own.`
-    + (state.live ? ` Live run: ${d.settings.bootstrap} resamples instead of the ${PUBLISHED_RESAMPLES} behind the published reports, so intervals and rank stability are rougher.` : "")
+  // A run or saved report names where its rows come from ("Method B run on this site", "saved Method A report ...").
+  const origin = r.live ? esc(d.source.file) : esc(r.firm || "firm not recorded");
+  $("scopeNote").innerHTML = `${esc(r.title)} · ${origin}, ${esc(r.edition)}. Each dataset is analyzed on its own.`
+    + (state.live ? ` Live run: ${d.settings.bootstrap} resamples instead of the ${PUBLISHED_RESAMPLES} behind the datasets analyzed in advance, so intervals and rank stability are rougher.` : "")
     + (waiting ? ` Not yet included: ${waiting}.` : "");
-  $("generated").textContent = `${r.live ? "Rows extracted by a Method B run on this site" : `Method B rows generated ${d.source.generated}`} · analysis generated ${d.generated_utc}${state.live ? " (live run)" : ""}`;
+  $("generated").textContent = `${r.live ? `Rows: ${d.source.file}` : `Method B rows generated ${d.source.generated}`} · analysis generated ${d.generated_utc}${state.live ? " (live run)" : ""}`;
   $("notes").hidden = !r.notes.length;
   $("analysis-notes").hidden = !r.notes.length;
   $("notes").innerHTML = `<ul>${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
@@ -211,9 +221,14 @@ function renderDetail() {
 
 function renderTables() {
   const r = state.report;
+  const source = state.shown.split(":")[0];
   $("rowsIntro").textContent = r.live
-    ? `${count(r.n_analyzed)} of the ${count(r.n_rows)} rows this Method B run extracted from ${r.name} carry a grade and are analyzed: the inspector's severity code where a row has one, otherwise the project damage grade.`
+    ? `${count(r.n_analyzed)} of the ${count(r.n_rows)} defect rows of ${r.name} (${state.data.source.file}) carry a grade and are analyzed: the inspector's severity code where a row has one, otherwise the project damage grade.`
     : `${count(r.n_analyzed)} of the ${count(r.n_rows)} Method B rows for ${r.name} carry one of the inspector's severity codes (MN, MD, MJ, SV) and are analyzed.`;
+  const [href, page] = source === "saved" ? ["/extraction", "Method A page"]
+    : source === "run" ? [`/extraction?${new URLSearchParams({ private: state.shown.slice(4) })}`, "results page of this run"]
+      : ["/method-b/", "Method B page"];
+  $("rowsSource").innerHTML = `The rows themselves, with their source quotes and pages, are on the <a href="${esc(href)}">${page}</a>.`;
   $("rowsTable").innerHTML = "<tr><th>Rows</th><th>Count</th><th>Examples of what was recorded</th></tr>"
     + `<tr><td>Analyzed</td><td class="numeric">${count(r.n_analyzed)}</td><td>${r.live ? "MN, MD, MJ, SV, or project grade 1 to 4" : "MN, MD, MJ, SV"}</td></tr>`
     + r.excluded.map((e) => `<tr><td>Excluded: ${esc(e.reason)}</td><td class="numeric">${count(e.n)}</td><td>${esc(e.examples.join(", ") || "—")}</td></tr>`).join("");
@@ -229,8 +244,7 @@ function renderAll() {
 
 function selectReport(key) {
   state.report = state.data.reports.find((r) => r.key === key) || state.data.reports[0];
-  if (!state.live) { try { localStorage.setItem("cw-feature-importance-report", state.report.key); } catch (e) { /* storage blocked */ } }
-  document.querySelectorAll("[data-report]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.report === state.report.key)));
+  if (!state.live) { try { localStorage.setItem(REMEMBER, state.report.key); } catch (e) { /* storage blocked */ } }
   const select = $("featureSelect");
   select.innerHTML = state.report.features.map((f) => `<option value="${esc(f.key)}">${esc(f.label)}</option>`).join("");
   // Open on the feature most strongly tied to severity in this report.
@@ -240,21 +254,74 @@ function selectReport(key) {
   renderAll();
 }
 
-// Show one analysis document: the published reports, or the single report of a live run.
-function load(data, live) {
-  state.data = data; state.live = live || null; state.feature = null; state.model = "all";
+// ---------------------------------------------------------------- dataset menu
+// The analysis made in advance for a published dataset ("published:alameda"), or null: it then runs live.
+const advance = (id) => (published && id.startsWith("published:") && published.reports.find((r) => r.key === id.slice(10))) || null;
+const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function renderDatasets() {
+  const select = $("datasetSelect");
+  let list = state.datasets;
+  if (state.shown && !list.some((d) => d.id === state.shown)) {
+    list = [{ id: state.shown, group: "shown", label: state.report.title, detail: "", available: true, reason: "" }, ...list];
+  }
+  select.innerHTML = (state.shown ? "" : `<option value="" disabled hidden>Choose a dataset</option>`)
+    + GROUPS.map(([key, label]) => {
+      const rows = list.filter((d) => d.group === key);
+      return rows.length ? `<optgroup label="${esc(label)}">${rows.map((d) =>
+        `<option value="${esc(d.id)}"${d.available ? "" : " disabled"}>${esc(d.label)}${d.available ? "" : " (not available)"}</option>`).join("")}</optgroup>` : "";
+    }).join("");
+  select.value = state.shown;
+  const chosen = list.find((d) => d.id === state.shown);
+  $("datasetDetail").textContent = [chosen && chosen.detail, chosen && advance(chosen.id) && !state.live ? "analyzed in advance" : "",
+    chosen && chosen.group === "temporary" && chosen.expires_at ? `kept until ${clock(chosen.expires_at)}` : ""].filter(Boolean).join(" · ");
+  // A menu cannot say why an entry is greyed out, so the reasons are listed beside it.
+  const blocked = state.datasets.filter((d) => !d.available);
+  $("datasetBlocked").hidden = !blocked.length;
+  $("datasetBlocked").innerHTML = `<summary>${blocked.length} ${blocked.length === 1 ? "dataset" : "datasets"} cannot be analyzed</summary>`
+    + `<ul>${blocked.map((d) => `<li><b>${esc(d.label)}</b>: ${esc(d.reason)}</li>`).join("")}</ul>`;
+}
+
+async function refreshDatasets() {
+  if (!live) return;
+  try { state.datasets = await live.datasets(); } catch (e) { return; /* keep the list already shown */ }
+  renderDatasets();
+}
+
+// Show one analysis document: the analyses made in advance (opening on report `key`), or the one report of a live run.
+function load(data, job, key) {
+  state.data = data; state.live = job || null; state.feature = null; state.model = "all";
   document.querySelectorAll("[data-model]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.model === "all")));
   $("loadError").hidden = true;
-  $("reportLabel").textContent = live ? "Dataset" : "Report";
-  $("reportButtons").innerHTML = data.reports.map((r) => `<button type="button" data-report="${esc(r.key)}" aria-pressed="false">${esc(r.name)}</button>`).join("");
-  document.querySelectorAll("[data-report]").forEach((b) => b.addEventListener("click", () => { state.feature = null; selectReport(b.dataset.report); }));
-  let start = "";
-  if (!live) { try { start = localStorage.getItem("cw-feature-importance-report") || ""; } catch (e) { start = ""; } }
-  selectReport(start);
+  const report = data.reports.find((r) => r.key === key) || data.reports[0];
+  state.shown = job ? job.dataset : `published:${report.key}`;
+  selectReport(report.key);
+  renderDatasets();
+}
+
+function showAdvance(key) {
+  load(published, null, key);
+  if (!live) return;
+  live.clearAlert();
+  live.showPublished(`This dataset was analyzed in advance, with ${PUBLISHED_RESAMPLES} resamples. Choose another dataset in the Dataset menu to run the analysis on it now.`);
+}
+
+// The person chose a dataset: show its analysis made in advance, or run the analysis on it now.
+async function choose(id) {
+  const report = advance(id);
+  if (report) {
+    showAdvance(report.key);
+    history.replaceState(null, "", `?${new URLSearchParams({ dataset: id })}`);
+    return;
+  }
+  const chosen = state.datasets.find((d) => d.id === id);
+  const shown = live ? await live.run(id, chosen ? chosen.label : "") : false;
+  // A run that failed or was stopped leaves the earlier dataset on screen: the menu must say so.
+  if (!shown) renderDatasets();
+  refreshDatasets();
 }
 
 async function init() {
-  let published = null;
   $("featureSelect").addEventListener("change", (e) => { state.feature = e.target.value; renderAll(); });
   document.querySelectorAll("[data-model]").forEach((button) => button.addEventListener("click", () => {
     if (!state.report) return;
@@ -262,29 +329,37 @@ async function init() {
     document.querySelectorAll("[data-model]").forEach((b) => b.setAttribute("aria-pressed", String(b === button)));
     renderAll();
   }));
-  const showPublished = () => {
-    if (published) { load(published, null); return; }
-    $("loadError").hidden = false;
-    $("loadError").textContent = "Could not load the published analysis. Refresh the page to try again; a live run still works.";
-  };
-  // "Run results for this report": the same analysis, run now on a dataset Method B has extracted.
+  $("datasetSelect").addEventListener("change", (e) => choose(e.target.value));
   if (window.CoastwiseLive) {
-    window.CoastwiseLive.mount({
-      host: $("liveBar"), kind: "feature-importance", noun: "feature importance analysis",
-      published: "Showing the reports analyzed in advance. Run the analysis now on any dataset Method B has extracted, including your own temporary runs.",
+    live = window.CoastwiseLive.mount({
+      host: $("liveBar"), kind: "feature-importance", noun: "feature importance analysis", picker: false,
+      published: "Choose a dataset in the Dataset menu to run the analysis on it now.",
       onResult: (result, job) => { load(result, job); window.scrollTo({ top: 0 }); },
-      onReset: showPublished,
+      onStop: renderDatasets,
     });
   }
-  try {
-    const response = await fetch(DATA_URL, { cache: "no-store" });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    published = await response.json();
-    if (!published.reports?.length) throw new Error("No analyzed reports in defect_importance.json yet.");
-  } catch (error) {
-    published = null;
+  const [analysis, datasets] = await Promise.all([
+    fetch(DATA_URL, { cache: "no-store" }).then((response) => (response.ok ? response.json() : null)).catch(() => null),
+    live ? live.datasets().catch(() => null) : null,
+  ]);
+  published = analysis && analysis.reports && analysis.reports.length ? analysis : null;
+  // Without the server's list the menu still offers the datasets analyzed in advance.
+  state.datasets = datasets || (published ? published.reports.map((r) => ({
+    id: `published:${r.key}`, group: "published", label: r.title, detail: `${count(r.n_rows)} defect rows · ${r.edition}`, available: true, reason: "",
+  })) : []);
+  // A link from a run's results page opens straight on that run: /feature-importance/?dataset=run:<id>
+  const linked = new URLSearchParams(location.search).get("dataset") || "";
+  let remembered = "";
+  try { remembered = localStorage.getItem(REMEMBER) || ""; } catch (e) { remembered = ""; }
+  if (published) {
+    showAdvance((advance(linked) || {}).key || remembered);
+  } else {
+    renderDatasets();
+    $("loadError").hidden = false;
+    $("loadError").textContent = "Could not load the analyses made in advance. Refresh the page to try again; you can still choose a dataset to run the analysis on it now.";
   }
-  // A live run linked from a results page may already be showing; the published analysis must not replace it.
-  if (!state.live) showPublished();
+  if (linked && !advance(linked)) choose(linked);
+  // Temporary runs come and go: read the list again when the person returns to this tab.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshDatasets(); });
 }
 init();

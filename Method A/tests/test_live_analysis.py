@@ -1,16 +1,18 @@
-"""Live results on the Model pages: run Feature importance or the Forecast now on a Method B dataset.
+"""Live results on the Model pages: run Feature importance or the Forecast now on a dataset the site holds.
 
 Covers the dataset conversion, both analyses on small and published data, and the web endpoints with a
-temporary Method B run (mocked model, no paid calls). The endpoints start the real child process.
+temporary Method B run and a saved report (mocked model, no paid calls). The endpoints start the real
+child process.
 """
 import json
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from test_incognito import private_app, upload, wait  # noqa: F401 - pytest fixture reuse
+from test_incognito import private_app, start, upload, wait  # noqa: F401 - pytest fixture reuse
 from test_scoring_web import HEADERS
 
 from coastwise import defect_importance, forecasting, live_analysis, web
@@ -27,14 +29,26 @@ def defect(i, component, kind, *, severity="NR", grade=None, status="current", l
             "source_pages": "12, 13", "damage_grade": grade}
 
 
-def run_tables(defects, measurements=(), filename="Harbor Wharf inspection 2021.pdf", year="2021"):
+def run_tables(defects, measurements=(), filename="Harbor Wharf inspection 2021.pdf", year="2021", method="B",
+               **source):
     components = sorted({d["obs_id"] for d in defects})
     tables = {"defects": defects, "measurements": list(measurements),
               "component_observations": [{"obs_id": c, "component_name": c.removeprefix("o-"), "material": "concrete"}
                                          for c in components],
               "inspections": [{"inspection_id": "i1", "report_year": year}],
-              "manifest": [{"report_year": year, "pdf_pages": 40, "coverage": "complete"}]}
-    return live_analysis.run_payload(tables, run_id=RUN_ID, filename=filename)
+              "manifest": [{"report_year": year, "pdf_pages": 40, "coverage": "complete", "method": method}]}
+    return live_analysis.run_payload(tables, run_id=RUN_ID, filename=filename, **source)
+
+
+def graded_defects():
+    """Eighty graded rows on twenty piles, where the defect type decides the grade."""
+    defects = []
+    for i in range(1, 81):
+        spall = i % 3 == 0
+        defects.append(defect(i, f"Pile {i % 20 + 1}-{'ABC'[i % 3]}", "Spall" if spall else "Crack",
+                              grade=(3 if i % 2 else 4) if spall else (1 if i % 2 else 2),
+                              location="tidal zone" if i % 4 else "mudline"))
+    return defects
 
 
 def test_a_run_becomes_method_b_rows_with_one_grade_per_defect():
@@ -129,13 +143,7 @@ def test_feature_importance_needs_enough_graded_rows():
 
 
 def test_feature_importance_runs_on_a_website_run():
-    defects = []
-    for i in range(1, 81):
-        spall = i % 3 == 0
-        defects.append(defect(i, f"Pile {i % 20 + 1}-{'ABC'[i % 3]}", "Spall" if spall else "Crack",
-                              grade=(3 if i % 2 else 4) if spall else (1 if i % 2 else 2),
-                              location="tidal zone" if i % 4 else "mudline"))
-    dataset = live_analysis.run_dataset(run_tables(defects))
+    dataset = live_analysis.run_dataset(run_tables(graded_defects()))
     dataset["notes"] += dataset["feature_notes"]
     stages = []
     data = defect_importance.analyze_dataset(dataset, QUICK, progress=lambda *a: stages.append(a))
@@ -152,6 +160,59 @@ def test_feature_importance_runs_on_a_website_run():
     assert any("coded from what the run extracted" in note for note in report["notes"])
     assert stages[0][0] == "Coding the defect rows" and any(total == 4 for _, _, total in stages)
     json.dumps(data, allow_nan=False)
+
+
+def test_a_saved_report_keeps_its_title_and_says_where_its_rows_come_from():
+    run = run_tables(graded_defects(), filename="2017-pier-study.pdf", method="A",
+                     title="Harbor Pier v1.2 — May 2017", saved=True)
+    dataset = live_analysis.run_dataset(run)
+    assert dataset["path"] == "saved Method A report on this site"
+    assert dataset["reports"][0]["title"] == dataset["reports"][0]["name"] == "Harbor Pier v1.2 — May 2017"
+    assert "saved extraction of this report (complete coverage)" in dataset["notes"][0]
+    data = defect_importance.analyze_dataset(dataset, QUICK)
+    report = data["reports"][0]
+    assert data["source"]["file"] == "saved Method A report on this site" and report["n_analyzed"] == 80
+    # Nothing on the page calls a saved Method A report's rows Method B rows.
+    assert any("saved extraction" in note for note in report["notes"])
+    assert not any("Method B" in text for text in [*report["notes"], *(f["how"] for f in report["features"])])
+    # A temporary run is still a Method B run, named after its file.
+    temporary = live_analysis.run_dataset(run_tables(graded_defects()))
+    assert temporary["path"] == "Method B run on this site"
+    assert temporary["reports"][0]["title"] == "Harbor Wharf inspection 2021"
+
+
+def test_saved_reports_are_offered_only_when_their_rows_can_support_the_analysis():
+    def rows(run_id, n, **grading):
+        return [dict(defect(i, "Pile 1", "Crack", **grading), run_id=run_id) for i in range(n)]
+
+    reports = [{"run_id": run_id, "report_name": name, "method": "A"}
+               for run_id, name in (("a", "Graded"), ("b", "Few"), ("c", "Ungraded"), ("d", "Uniform"), ("e", "Empty"))]
+    defects = [*rows("a", 30, grade=2), *rows("a", 5, severity="SV"), *rows("b", 4, grade=3), *rows("b", 2),
+               *rows("c", 3), *rows("c", 2, grade=4, status="repaired"), *rows("d", 40, severity="MD (Moderate)")]
+    listed = {d["label"]: d for d in live_analysis.saved_datasets(reports, defects, "feature-importance")}
+    assert list(listed) == ["Graded", "Few", "Ungraded", "Uniform", "Empty"]
+    assert listed["Graded"]["available"] and (listed["Graded"]["id"], listed["Graded"]["group"]) == ("saved:a", "saved")
+    assert listed["Graded"]["detail"] == "35 defect rows · 35 with a severity grade · saved Method A report"
+    assert listed["Few"]["reason"] == "only 4 of its 6 defect rows carry a severity grade (30 are needed)"
+    # A repaired defect is not a current condition, whatever grade it was given.
+    assert listed["Ungraded"]["reason"] == "none of its 5 defect rows carries a severity grade"
+    assert "same severity" in listed["Uniform"]["reason"]
+    assert listed["Empty"]["reason"] == "no defect rows were extracted from it"
+    assert not any(listed[name]["available"] for name in ("Few", "Ungraded", "Uniform", "Empty"))
+    # The forecast needs one graded row, and no difference between grades.
+    forecast = {d["label"]: d["available"] for d in live_analysis.saved_datasets(reports, defects, "forecast")}
+    assert forecast == {"Graded": True, "Few": True, "Ungraded": False, "Uniform": True, "Empty": False}
+
+
+def test_the_web_process_reads_grades_as_the_analyses_do():
+    # live_analysis keeps its own copies: the web process must not import numpy or pandas.
+    assert live_analysis.SEVERITY_GRADE == forecasting.SEVERITY_GRADE
+    assert live_analysis.SEVERITY_RE.pattern == forecasting.SEVERITY_RE.pattern
+    assert live_analysis.MIN_GRADED["feature-importance"] == defect_importance.MIN_ROWS
+    for raw in ("MN", "MD (Moderate)", "S (Severe)", "Rated MJ (major)", "Poor", "NR", ""):
+        coded = forecasting.grade_for(raw) or (live_analysis.SEVERITY_GRADE[m.group(1)]
+                                               if (m := live_analysis.CODE.search(raw)) else None)
+        assert live_analysis.row_grade({"severity": raw})[0] == coded, raw
 
 
 # --------------------------------------------------------------------------- web endpoints
@@ -248,6 +309,35 @@ def test_published_datasets_run_live_and_bad_requests_are_refused(live_app):
     assert client.get("/api/analysis/jobs/unknown").status_code == 404
 
 
+def test_saved_reports_are_listed_and_analyzed_for_everyone_signed_in(live_app):
+    client, _manager, _durable, pdf = live_app
+    saved = start(client, upload(client, pdf, private=False))  # Method A, saved to the shared library
+    assert wait(client, saved)["status"] == "complete"
+    dataset = "saved:" + saved
+    listed = client.get("/api/analysis/datasets", params={"kind": "feature-importance"}).json()["datasets"]
+    assert [d["id"] for d in listed] == ["published:alameda", "published:berkeley", "published:dsny", dataset]
+    entry = listed[-1]
+    assert (entry["group"], entry["label"], entry["defects"], entry["graded"]) == ("saved", "private-inspection.pdf", 1, 1)
+    assert entry["detail"] == "1 defect rows · 1 with a severity grade · saved Method A report"
+    # One graded row cannot support a feature-importance model, so the menu does not offer the run.
+    assert not entry["available"]
+    assert entry["reason"] == "only 1 of its 1 defect rows carry a severity grade (30 are needed)"
+    refused = run_analysis(client, "feature-importance", dataset)
+    assert refused["status"] == "failed" and refused["error"].startswith("Only 1 of this dataset's 1 defect rows")
+
+    # The forecast needs one graded row. A saved report belongs to the shared library, not to one browser.
+    stranger = TestClient(web.app)
+    offered = {d["id"]: d["available"] for d in stranger.get("/api/analysis/datasets", params={"kind": "forecast"}).json()["datasets"]}
+    assert offered[dataset]
+    job = run_analysis(stranger, "forecast", dataset)
+    assert job["status"] == "complete" and job["label"] == "private-inspection.pdf", job
+    assert [d["grade"] for d in job["result"]["assets"][0]["current_defects"]] == [4]
+    assert client.get(f"/api/analysis/jobs/{job['id']}").json()["status"] == "complete"
+
+    for missing in ("saved:" + str(uuid.uuid4()), "saved:not-a-run", "saved:"):
+        assert client.post("/api/analysis/forecast", headers=HEADERS, json={"dataset": missing}).status_code == 404
+
+
 def test_a_run_that_takes_too_long_is_stopped():
     manager = live_analysis.Manager(timeout=0.3)
     manager.command = [sys.executable, "-c", "import time; time.sleep(30)"]  # a child that never answers
@@ -281,6 +371,18 @@ def test_model_pages_offer_live_results(tmp_path, monkeypatch):
     assert "Run results for this report" in script and "/api/analysis/datasets" in script
     assert "cw-live-spinner" in (STATIC / "coastwise.css").read_text()
     assert "dataset: 'run:' + privateRun" in (STATIC / "extraction.js").read_text()
+
+
+def test_feature_importance_page_chooses_its_dataset_from_a_menu():
+    page = (STATIC / "feature-importance" / "index.html").read_text()
+    script = (STATIC / "feature-importance" / "app.js").read_text()
+    # One menu of the site's datasets replaces the two fixed report buttons and the run dialog.
+    assert '<select id="datasetSelect"' in page and "reportButtons" not in page and "data-report" not in script
+    assert "picker: false" in script and "live.datasets()" in script
+    for group in ('"temporary"', '"published"', '"saved"'):
+        assert group in script, group
+    shared = (STATIC / "live-results.js").read_text()
+    assert "/api/analysis/datasets?" in shared and "runButton.hidden = !picker" in shared
 
 
 def test_forecast_page_warns_when_a_run_borrows_its_rates():

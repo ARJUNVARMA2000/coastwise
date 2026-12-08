@@ -1,8 +1,10 @@
-/* "Run results for this report" on the Model pages (Feature importance, Forecast).
-   The person picks a dataset Method B has already extracted: one of their temporary Method B runs in this
-   browser, or a published Method B report. The server runs the page's analysis on it now
-   (POST /api/analysis/<kind>), this script shows a loading wheel with the server's progress, and the
-   page redraws itself with the result. Nothing is stored in the browser. */
+/* Live results on the Model pages (Feature importance, Forecast).
+   The person picks a dataset the site already holds: one of their temporary Method B runs in this browser,
+   a published Method B report or, on Feature importance, a saved report. The server runs the page's
+   analysis on it now (POST /api/analysis/<kind>), this script shows a loading wheel with the server's
+   progress, and the page redraws itself with the result. Nothing is stored in the browser.
+   Forecast picks in this script's "Run results for this report" dialog; Feature importance has its own
+   dataset menu and only uses the run, the wheel and the status bar (picker: false). */
 (function () {
   "use strict";
   const POLL_MS = 700;
@@ -11,23 +13,33 @@
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const clock = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-  async function api(path, body) {
+  // quiet: a refresh nobody asked for must not send the person to the sign-in page.
+  async function api(path, body, quiet) {
     const response = await fetch(path, {
       method: body ? "POST" : "GET", cache: "no-store", credentials: "same-origin",
       headers: body ? { "X-Coastwise-Request": "1", "Content-Type": "application/json" } : {},
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (response.status === 401) { location.assign("/login"); throw new Error("Sign in to this workspace to run results."); }
+    if (response.status === 401) { if (!quiet) location.assign("/login"); throw new Error("Sign in to this workspace to run results."); }
     let data = null;
     try { data = await response.json(); } catch (e) { data = null; }
     if (!response.ok) throw new Error((data && typeof data.detail === "string" && data.detail) || `The server answered ${response.status}. Try again.`);
     return data;
   }
 
+  // The datasets the dialog offers, in menu order. The server also lists saved reports (group "saved").
+  const GROUPS = [["temporary", "Your temporary Method B runs (this browser)"], ["published", "Published Method B datasets"]];
+
   /* options: host (element), kind ("forecast" | "feature-importance"), noun (how the page names its result),
-     published (sentence describing what the page shows by default), onResult(result, job), onReset(). */
+     published (sentence describing what the page shows by default), onResult(result, job), onReset(),
+     picker (false when the page has its own dataset menu: no dialog, no buttons, no run from the link),
+     onStop() (the person stopped waiting for a run).
+     Returns run(id, label), which resolves to true once that result is showing; datasets(), every dataset
+     the server lists for this analysis; showPublished(sentence), which sets the bar back to published; and
+     clearAlert(), which removes the last failure message. */
   function mount(options) {
     const { host, kind, noun } = options;
+    const picker = options.picker !== false;
     const uid = `cw-live-${kind}`;
     host.innerHTML = `
       <div class="cw-live-bar">
@@ -113,17 +125,17 @@
         renderReports();
       }
     }
-    function loadDatasets() {
+    function loadDatasets(quiet = false) {
       if (!loadingDatasets) {
-        loadingDatasets = api("/api/analysis/datasets").then(data => {
-          datasets = data.datasets;
+        loadingDatasets = api(`/api/analysis/datasets?${new URLSearchParams({kind})}`, null, quiet).then(data => {
+          datasets = data.datasets.filter(d => GROUPS.some(([key]) => key === d.group));
           reconcileReports();
         }).finally(() => { loadingDatasets = null; });
       }
       return loadingDatasets;
     }
 
-    function showPublished() {
+    function showPublished(sentence) {
       active = null;
       document.title = pageTitle;
       findings.hidden = true;
@@ -131,7 +143,7 @@
       modelLinks.forEach(link => { link.search = ""; });
       bar.classList.remove("is-live");
       heading.textContent = "Published results";
-      sub.textContent = options.published;
+      sub.textContent = sentence || options.published;
       runButton.textContent = "Run results for this report";
       resetButton.hidden = true;
       renderReports();
@@ -146,9 +158,10 @@
       host.classList.toggle("cw-showing-report", temporary);
       bar.classList.add("is-live");
       heading.textContent = job.label;
-      sub.textContent = temporary ? "Temporary report · Available in this browser session" : "Live results · Published dataset";
+      sub.textContent = temporary ? "Temporary report · Available in this browser session"
+        : job.dataset.startsWith("saved:") ? "Live results · Saved report" : "Live results · Published dataset";
       runButton.textContent = "Run another dataset";
-      resetButton.hidden = false;
+      resetButton.hidden = !picker;
       renderReports();
     }
     function fail(message) { alertBox.hidden = false; alertBox.textContent = message; }
@@ -162,8 +175,7 @@
         + (chosen.available ? "" : ` · not available: ${chosen.reason}`);
     }
     function fill() {
-      const groups = [["temporary", "Your temporary Method B runs (this browser)"], ["published", "Published Method B datasets"]];
-      select.innerHTML = groups.map(([key, label]) => {
+      select.innerHTML = GROUPS.map(([key, label]) => {
         const rows = datasets.filter((d) => d.group === key);
         return rows.length ? `<optgroup label="${esc(label)}">${rows.map((d) =>
           `<option value="${esc(d.id)}"${d.available ? "" : " disabled"}>${esc(d.label)}${d.available ? "" : " (not available)"}</option>`).join("")}</optgroup>` : "";
@@ -194,6 +206,7 @@
       if (job && job.total) meter.value = job.done / job.total;
       q(".cw-live-elapsed").textContent = `${Math.max(0, Math.round((performance.now() - started) / 1000))} s`;
     }
+    // Resolves to true once this run's result is showing; false when it failed, was stopped or was overtaken.
     async function run(id, label) {
       const token = ++waiting, started = performance.now();
       alertBox.hidden = true;
@@ -206,28 +219,30 @@
       ticker = setInterval(() => progress(latest, started), 1000);
       try {
         let job = await api(`/api/analysis/${kind}`, { dataset: id });
-        if (token !== waiting) return;
+        if (token !== waiting) return false;
         label = job.label;
         q(".cw-live-dataset").textContent = label;
         // Always read the job back: the answer to starting a run never carries the result itself.
         do {
-          if (token !== waiting) return;
+          if (token !== waiting) return false;
           latest = job; progress(job, started);
           if (job.status === "running") await sleep(POLL_MS);
           job = await api(`/api/analysis/jobs/${encodeURIComponent(job.id)}`);
         } while (job.status === "running");
-        if (token !== waiting) return;
+        if (token !== waiting) return false;
         if (job.status !== "complete") throw new Error(job.error || "The analysis did not finish. Try again.");
         const shown = performance.now() - started;
         if (shown < MIN_VISIBLE_MS) await sleep(MIN_VISIBLE_MS - shown);
-        if (token !== waiting) return;
+        if (token !== waiting) return false;
         const report = datasets.find(d => d.id === id);
         if (report?.expires_at && report.expires_at * 1000 <= Date.now()) throw new Error("The temporary report expired.");
         options.onResult(job.result, job);
         showLive(job);
         history.replaceState(null, "", `?${new URLSearchParams({ dataset: id })}`);
+        return true;
       } catch (error) {
         if (token === waiting) fail(`No results for ${label || "this dataset"}: ${error.message}`);
+        return false;
       } finally {
         if (token === waiting) { clearInterval(ticker); overlay.hidden = true; }
       }
@@ -246,6 +261,7 @@
     q(".cw-live-stop").addEventListener("click", () => {
       // The server finishes the run and keeps the answer, so asking again later is immediate.
       waiting++; clearInterval(ticker); overlay.hidden = true;
+      if (options.onStop) options.onStop();
     });
     resetButton.addEventListener("click", () => {
       waiting++; alertBox.hidden = true;
@@ -255,16 +271,21 @@
     });
 
     showPublished();
+    runButton.hidden = !picker;
     if (reports) {
-      const refresh = () => loadDatasets().catch(() => fail("Could not refresh your temporary reports. Reload this page to try again."));
+      const refresh = () => loadDatasets(true).catch(() => fail("Could not refresh your temporary reports. Reload this page to try again."));
       refresh();
       document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
       window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });
     }
     // A link from a run's results page opens straight on that run: /forecast/?dataset=run:<id>
     const linked = new URLSearchParams(location.search).get("dataset");
-    if (linked) run(linked, "");
-    return { run };
+    if (linked && picker) run(linked, "");
+    return {
+      run, showPublished,
+      datasets: async () => (await api(`/api/analysis/datasets?${new URLSearchParams({ kind })}`, null, true)).datasets,
+      clearAlert: () => { alertBox.hidden = true; },
+    };
   }
 
   window.CoastwiseLive = { mount };

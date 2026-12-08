@@ -27,15 +27,17 @@
   <div class="workspace-heading cw-page-heading">
     <div>
       <h1>Feature importance</h1>
-      <p class="cw-context">What goes with a more severe rating in the <a href="/method-b/">Method B</a> defect rows. One row is one defect. Severity: 1 minor → 4 severe.</p>
+      <p class="cw-context">What goes with a more severe rating in a dataset's defect rows. One row is one defect. Severity: 1 minor → 4 severe.</p>
     </div>
     <div class="run-control">
-      <span class="field-label" id="reportLabel">Report</span>
-      <div id="reportButtons" class="filter-buttons" role="group" aria-labelledby="reportLabel"></div>
+      <label class="field-label" for="datasetSelect">Dataset</label>
+      <select id="datasetSelect" aria-describedby="datasetDetail"></select>
+      <p class="dataset-detail" id="datasetDetail"></p>
+      <details id="datasetBlocked" class="cw-details" hidden></details>
     </div>
   </div>
 
-  <section id="liveBar" class="cw-live" aria-label="Run results for a Method B dataset"></section>
+  <section id="liveBar" class="cw-live" aria-label="Status of the analysis on the chosen dataset"></section>
   <div id="loadError" class="error" role="alert" hidden></div>
   <p class="cw-note" id="scopeNote"></p>
   <details id="analysis-notes" class="cw-details" hidden><summary>Analysis limitations</summary><div id="notes" class="result-banner warning" hidden></div></details>
@@ -94,16 +96,16 @@
     <h2>Rows in this analysis</h2>
     <p class="card-intro" id="rowsIntro"></p>
     <div class="table-wrap"><table id="rowsTable" class="report-ledger"></table></div>
-    <p class="hint">The rows themselves, with their source quotes and pages, are on the <a href="/method-b/">Method B page</a>.</p>
+    <p class="hint" id="rowsSource"></p>
   </section>
 
   <details class="card cw-disclosure">
     <summary><h2>Feature definitions</h2></summary>
-    <p class="card-intro">Features are coded from the Method B row fields. “Filled” counts rows with a value; the model replaces missing values with the median.</p>
+    <p class="card-intro">Features are coded from the fields of each defect row. “Filled” counts rows with a value; the model replaces missing values with the median.</p>
     <div class="table-wrap"><table id="featureTable" class="report-ledger"></table></div>
   </details>
 
-  <details id="analysis-provenance" class="cw-details"><summary>Analysis provenance</summary><p>The published reports are computed by <code>scripts/analyze_defect_importance.py</code> from the published Method B rows; no model calls. Each report is analyzed separately and never pooled. A live run uses the same analysis on the chosen Method B dataset, with fewer resamples so it finishes while you wait.</p><p id="generated"></p><p>The earlier <a href="report-level.html">report-level analysis of October 29</a> (25 scored reports, Method A rubric score) is kept unchanged.</p></details>
+  <details id="analysis-provenance" class="cw-details"><summary>Analysis provenance</summary><p>The Dataset menu lists the defect datasets this site holds: the published Method B datasets, the saved reports on the Method A page, and your own temporary runs. The published Method B datasets are analyzed in advance by <code>scripts/analyze_defect_importance.py</code>; no model calls. Any other dataset is analyzed when you choose it, by the same analysis with fewer resamples so it finishes while you wait. Each dataset is analyzed separately and never pooled.</p><p id="generated"></p><p>The earlier <a href="report-level.html">report-level analysis of October 29</a> (25 scored reports, Method A rubric score) is kept unchanged.</p></details>
 </main>
 <div id="tooltip" class="tooltip" role="status" hidden></div>
 </body>

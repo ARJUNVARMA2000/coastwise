@@ -1109,9 +1109,9 @@ def page_image(job_id: str, number: int):
 
 
 # ---------------------------------------------------------------- live results on the Model pages
-# "Run results for this report": the Feature importance and Forecast pages can run their analysis now on
-# any dataset Method B has extracted: a published Method B report, or a temporary Method B run made in
-# this browser. See live_analysis.py for how a run executes.
+# The Feature importance and Forecast pages can run their analysis now on a defect dataset the site holds:
+# a published Method B report, a temporary Method B run made in this browser, or a saved report of the
+# shared library (the reports the Method A page lists). See live_analysis.py for how a run executes.
 
 
 def session_owner(request: Request) -> str | None:
@@ -1119,8 +1119,21 @@ def session_owner(request: Request) -> str | None:
     return incognito.owner_digest(token) if token else None
 
 
+def saved_report_tables(run_id: str = "") -> tuple[dict | None, list[dict]]:
+    """(tables, reports) of the shared library's saved reports, or of the one saved report ``run_id``."""
+    tables = extraction_workspace.combined(ROOT, ledger_rows())
+    if run_id:
+        tables = extraction_workspace.inspection_tables(tables, "report:" + run_id)
+        if tables is None or not tables["manifest"]:
+            return None, []
+    return tables, [{**extraction_workspace.report_summary(tables, manifest["run_id"], manifest),
+                     "method": manifest.get("method")} for manifest in tables["manifest"]]
+
+
 @app.get("/api/analysis/datasets")
-def analysis_datasets(request: Request):
+def analysis_datasets(request: Request, kind: str = ""):
+    """Every dataset this browser can analyze. ``kind`` names the analysis, so that a saved report is offered
+    only when its rows can support it."""
     owner = session_owner(request)
     now = time.time()
     runs = []
@@ -1136,7 +1149,9 @@ def analysis_datasets(request: Request):
                      "defects": found, "available": True, "reason": "", "expires_at": entry.expires_at,
                      "finished_at": job.get("artifacts_ready_at") or job.get("created_at")})
     runs.sort(key=lambda r: -(r["finished_at"] or 0))
-    return {"datasets": [*runs, *live_analysis.published_datasets()]}
+    tables, reports = saved_report_tables()
+    return {"datasets": [*runs, *live_analysis.published_datasets(),
+                         *live_analysis.saved_datasets(reports, tables["defects"], kind)]}
 
 
 @app.post("/api/analysis/{kind}")
@@ -1145,7 +1160,7 @@ def start_analysis(kind: str, request: Request, body: Annotated[dict, Body()]):
         raise HTTPException(404, "Analysis not found")
     dataset = body.get("dataset")
     if not isinstance(dataset, str):
-        raise HTTPException(400, "Choose a Method B dataset")
+        raise HTTPException(400, "Choose a dataset")
     source, _, key = dataset.partition(":")
     owner = run_id = None
     if source == "published":
@@ -1166,6 +1181,14 @@ def start_analysis(kind: str, request: Request, body: Annotated[dict, Body()]):
             payload = {"run": live_analysis.run_payload(tables, run_id=run_id, filename=label)}
         finally:
             PRIVATE.release(run_id)
+    elif source == "saved" and request_is_uuid(key):
+        # A saved report is readable by everyone signed in, like the Method A page: its results have no owner.
+        tables, reports = saved_report_tables(key)
+        if tables is None:
+            raise HTTPException(404, "Dataset not found")
+        label = reports[0]["report_name"]
+        payload = {"run": live_analysis.run_payload(tables, run_id=key, filename=reports[0]["source_file"],
+                                                    title=label, saved=True)}
     else:
         raise HTTPException(404, "Dataset not found")
     try:
