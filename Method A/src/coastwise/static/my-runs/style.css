@@ -1,0 +1,51 @@
+/* My Runs. Builds on the shared shell (coastwise.css) and the review pages' base (review-pages.css). */
+.mr-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin: 0 0 16px; }
+.mr-updated { margin: 0; color: var(--muted); font-size: 13px; }
+
+.mr-wrap { border: 1px solid var(--line); border-radius: 8px; background: var(--paper); overflow-x: auto; }
+.mr-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.mr-table th { padding: 12px 16px; text-align: left; font: 600 12px/1.4 var(--body); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); background: #f1f6f8; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.mr-table td { padding: 14px 16px; vertical-align: top; border-bottom: 1px solid #e3ecf0; min-width: 120px; }
+.mr-table tr:last-child td { border-bottom: 0; }
+.mr-table tbody tr:hover { background: #f8fbfc; }
+.mr-table td:nth-child(3) { max-width: 300px; }
+.mr-table td:nth-child(6), .mr-table td:nth-child(7) { max-width: 280px; }
+
+.mr-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.mr-time { font-weight: 600; color: var(--navy); white-space: nowrap; }
+/* Run type: said in words, with a colour that only repeats it. */
+.mr-type { display: inline-block; padding: 3px 10px; border-radius: 999px; font: 600 13px/1.5 var(--body); white-space: nowrap; }
+.mr-type.is-temporary { background: #fdf1dc; color: #7d5210; }
+.mr-type.is-saved { background: #e2f1f5; color: #0b5f70; }
+.cw-runs .mr-cell .sub { margin: 0; overflow-wrap: anywhere; }
+
+/* Every cell that leads somewhere is a button. */
+.cw-runs main a.mr-btn { display: inline-flex; align-items: center; min-height: 40px; max-width: 100%; padding: 8px 14px; border: 1px solid #8aa8b6; border-radius: 4px; background: #fff; color: var(--navy); font: 600 14px/1.25 var(--body); text-decoration: none; overflow-wrap: break-word; }
+.cw-runs main a.mr-btn:hover { background: var(--mist); border-color: #6f93a3; }
+.cw-runs main a.mr-btn.mr-primary { background: var(--teal); border-color: var(--teal); color: #fff; }
+.cw-runs main a.mr-btn.mr-primary:hover { background: #0f6677; border-color: #0f6677; }
+.cw-runs main a.mr-btn.mr-quiet { font-weight: 500; }
+.mr-none { display: inline-flex; align-items: center; min-height: 40px; color: var(--muted); font-weight: 600; overflow-wrap: break-word; }
+
+.mr-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 28px; border: 1px dashed #b7cbd4; border-radius: 8px; background: var(--paper); }
+.mr-empty p { margin: 0; color: var(--muted); max-width: 64ch; }
+.mr-note { margin: 16px 0 0; color: var(--muted); font-size: 13px; max-width: 96ch; }
+
+@media (max-width: 1280px) {
+  .mr-table th, .mr-table td { padding-inline: 12px; }
+}
+/* Too narrow for seven columns: each run becomes a card, each cell a labelled line. */
+@media (max-width: 1199px) {
+  .mr-wrap { border: 0; background: none; overflow: visible; }
+  .mr-table, .mr-table tbody, .mr-table tr, .mr-table td { display: block; width: 100%; }
+  .mr-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .mr-table tr { margin: 0 0 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+  .mr-table tbody tr:hover { background: var(--paper); }
+  .mr-table td, .mr-table td:nth-child(n) { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 12px; max-width: none; min-width: 0; padding: 12px 14px; border-bottom: 1px solid #e3ecf0; }
+  .mr-table td::before { content: attr(data-label); padding-top: 10px; font: 600 11px/1.4 var(--body); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+  .mr-table td:first-child::before { padding-top: 2px; }
+}
+@media (max-width: 420px) {
+  .mr-table td, .mr-table td:nth-child(n) { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .mr-table td::before { padding-top: 0; }
+}

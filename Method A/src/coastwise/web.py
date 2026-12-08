@@ -1062,12 +1062,20 @@ def result(job_id: str):
 
 
 @app.get("/api/runs/{job_id}/download/{filename}")
-def download(job_id: str, filename: str):
+def download(job_id: str, filename: str, inline: bool = False):
     if filename not in {"structures.csv", "reports.csv", "observations.csv", "result.json",
                         *FOUR_TABLE_FILES, *FOUR_TABLE_STAGE_FILES,
                         "contract.json", "outputs.zip", "source.pdf", *SCORING_FILES, *full_schema.FULL_FILES, *defects.FILES}:
         raise HTTPException(404, "File not found")
     directory = job_path(job_id)
+    shown = {"filename": filename}
+    if inline and filename == "source.pdf":
+        # My Runs opens the uploaded PDF in the browser, under its own name, instead of saving "source.pdf".
+        try:
+            name = json.loads((directory / "upload.json").read_text())["filename"]
+        except (OSError, ValueError, KeyError):
+            name = JOBS.get(job_id, {}).get("filename")
+        shown = {"filename": name or filename, "media_type": "application/pdf", "content_disposition_type": "inline"}
     if store := cloud_store():
         temporary = Path(tempfile.mkdtemp(prefix="coastwise-download-"))
         try:
@@ -1075,12 +1083,12 @@ def download(job_id: str, filename: str):
         except Exception as exc:
             shutil.rmtree(temporary, ignore_errors=True)
             raise HTTPException(404, "File not ready") from exc
-        return FileResponse(temporary / filename, filename=filename,
+        return FileResponse(temporary / filename, **shown,
                             background=BackgroundTask(shutil.rmtree, temporary, ignore_errors=True))
     path = directory / filename
     if not path.exists():
         raise HTTPException(404, "File not ready")
-    return FileResponse(path, filename=filename)
+    return FileResponse(path, **shown)
 
 
 @app.get("/api/runs/{job_id}/page/{number}")
@@ -1212,6 +1220,119 @@ def analysis_job(job_id: str, request: Request):
             ANALYSIS.drop(job_id)
             raise HTTPException(404, "The temporary run behind these results has expired or was deleted.")
     return job.public(with_result=True)
+
+
+# ---------------------------------------------------------------- My Runs
+# One row per report run the visitor can open: the temporary runs made in this browser (Method B, kept for
+# an hour) and the runs saved to the shared library (Method A). Every cell links to the page that shows it.
+# Nothing is recorded for this list: a temporary run leaves it when the run expires or is deleted.
+
+METHOD_PAGES = {"A": ("/extraction", "Native text"), "B": ("/method-b/", "Layout-aware")}
+STOPPED = {"failed", "skipped", "unavailable"}
+_SAVED_OPTIONS = {"key": None, "importance": {}, "methods": {}}
+
+
+def saved_report_options(current: set[str]) -> tuple[dict, dict]:
+    """(whether feature importance can run on each saved report, each saved report's method), by run id.
+
+    A finished run never changes, so this is worked out once for each set of reports the library shows."""
+    key = frozenset(current)
+    if _SAVED_OPTIONS["key"] != key:
+        tables, reports = saved_report_tables()
+        options = live_analysis.saved_datasets(reports, tables["defects"], "feature-importance")
+        _SAVED_OPTIONS.update(key=key, importance={d["id"].removeprefix("saved:"): d for d in options},
+                              methods={r["run_id"]: r.get("method") for r in reports})
+    return _SAVED_OPTIONS["importance"], _SAVED_OPTIONS["methods"]
+
+
+def my_run_row(job: dict, *, temporary: bool, directory: Path, shown: bool, hidden_reason: str = "",
+               expires_at: float | None = None, analyses: dict | None = None, method: str | None = None,
+               importance: dict | None = None) -> dict:
+    """One row of My Runs. ``shown`` says the run's tables can be opened on the site; ``analyses`` holds the
+    live analyses already started on it; ``importance`` is a saved report's entry from saved_report_options."""
+    run_id, status = job["id"], job.get("status") or ""
+    finished = status in {"complete", "partial"}
+    method = next((m for m in (job.get("method"), method) if m in METHOD_PAGES), "B" if temporary else "A")
+    count = job.get("findings_count") if temporary else job.get("defect_count")
+    progress = "/?" + urlencode({"run": run_id})
+    if finished and shown:
+        address = {"inspection": "report:" + run_id, "run": run_id, **({"private": run_id} if temporary else {})}
+        dataset = {"state": "ready", "href": "/extraction?" + urlencode(address), "defects": count,
+                   "detail": "Some pages were not extracted" if status == "partial" else ""}
+    elif finished:
+        dataset = {"state": "hidden", "href": None, "defects": count, "detail": hidden_reason}
+    elif status in STOPPED:
+        dataset = {"state": "failed", "href": progress, "defects": None,
+                   "detail": job.get("failure_reason") or job.get("stage") or "The run did not finish"}
+    else:
+        dataset = {"state": "running", "href": progress, "defects": None, "detail": job.get("stage") or "Processing"}
+    cells = {}
+    for kind in live_analysis.KINDS:
+        cell = {"state": "unavailable", "href": None, "detail": "", "finished_at": None}
+        if status in STOPPED or (finished and not shown):
+            cell["detail"] = "No dataset to analyze"
+        elif not finished:
+            cell["detail"] = "Available when the extraction finishes"
+        elif temporary and not live_analysis.usable_run(job):
+            cell["detail"] = "Runs on Method B datasets only"
+        elif not temporary and kind != "feature-importance":
+            # The Forecast page reads Method B datasets; a saved report is offered on Feature importance only.
+            cell["detail"] = "The forecast runs on Method B datasets only"
+        elif not temporary and not (importance or {}).get("available"):
+            reason = (importance or {}).get("reason") or "this report's rows cannot support the analysis"
+            cell["detail"] = reason[:1].upper() + reason[1:]
+        else:
+            dataset_id = ("run:" if temporary else "saved:") + run_id
+            cell.update(state="not_run", href=f"/{kind}/?" + urlencode({"dataset": dataset_id}))
+            if found := (analyses or {}).get(kind):
+                cell["state"] = {"complete": "ready", "running": "running"}.get(found.status, "failed")
+                cell["detail"] = (live_analysis.result_summary(kind, found.result) if found.status == "complete"
+                                  else found.stage if found.status == "running" else found.error)
+                cell["finished_at"] = found.finished_at
+        cells[kind] = cell
+    page, reader = METHOD_PAGES[method]
+    return {"id": run_id, "kept": "temporary" if temporary else "library", "expires_at": expires_at,
+            "timestamp": job.get("processing_started_at") or job.get("created_at"), "status": status,
+            "pdf": {"href": (f"/api/runs/{run_id}/download/source.pdf?inline=1"
+                             if (directory / "source.pdf").is_file() else None),
+                    "filename": job.get("filename") or "Report.pdf", "pages": job.get("pages")},
+            "dataset": dataset,
+            "method": {"key": method, "label": f"Method {method}", "detail": reader, "href": page,
+                       "model": job.get("model") or ""},
+            "analyses": cells}
+
+
+@app.get("/api/my-runs")
+def my_runs(request: Request):
+    owner, now, rows = session_owner(request), time.time(), []
+    for run_id, entry in list(PRIVATE.entries.items()):
+        job = JOBS.get(run_id)
+        if (not owner or not hmac.compare_digest(entry.owner, owner) or entry.deleted
+                or (not entry.busy and entry.expires_at <= now) or not job
+                or job.get("status") == "uploaded" or job.get("preview_only")):
+            continue  # another browser's run, a run that is gone, a file not yet run, or a source preview
+        rows.append(my_run_row(
+            job, temporary=True, directory=entry.path, shown=(entry.path / "four_table" / "result.json").is_file(),
+            hidden_reason="This run produced no result tables", expires_at=None if entry.busy else entry.expires_at,
+            analyses=ANALYSIS.latest("run:" + run_id, owner)))
+    library = ledger_rows()
+    current = {run_id for run_id, _ in extraction_workspace.upload_runs(ROOT, library)}
+    sources = {row.get("source_sha256") for row in library if row["id"] in current}
+    importance, methods = saved_report_options(current) if current else ({}, {})
+    if auth.private_only(request):
+        # A client sign-in reads the library's reports; the team's replaced and failed runs are not its history.
+        library = [row for row in library if row["id"] in current]
+    for row in library:
+        run_id = row["id"]
+        rows.append(my_run_row(
+            row, temporary=False, directory=ROOT / run_id, shown=run_id in current,
+            hidden_reason=("A newer run of this PDF is the one shown in the library"
+                           if row.get("source_sha256") in sources else "This run's tables are not in the library"),
+            # A saved report's results are the same for everyone signed in, so they have no owner.
+            analyses=ANALYSIS.latest("saved:" + run_id, None) if run_id in current else None,
+            method=methods.get(run_id), importance=importance.get(run_id)))
+    rows.sort(key=lambda r: -(r["timestamp"] or 0))
+    return {"runs": rows, "temporary_minutes": incognito.TTL // 60}
 
 
 STATIC = Path(__file__).with_name("static")

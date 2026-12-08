@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Runs · Coastwise</title>
+<link rel="stylesheet" href="/coastwise.css">
+<link rel="stylesheet" href="/review-pages.css">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body class="cw-app cw-review cw-runs">
+<a class="skip-link" href="#main">Skip to the runs</a>
+<header class="cw-header">
+  <div class="cw-header-inner">
+    <a class="cw-brand" href="/extraction" aria-label="Coastwise home"><span aria-hidden="true">≋</span>coastwise</a>
+    <nav class="cw-nav cw-flow" aria-label="Pipeline: extract, check, model">
+      <span class="cw-stage"><span class="cw-stage-name">Extract</span><a href="/extraction">Method A</a><a href="/method-b/">Method B</a></span>
+      <span class="cw-stage"><span class="cw-stage-name">Check</span><a href="/answer-key/">Answer key</a></span>
+      <span class="cw-stage"><span class="cw-stage-name">Model</span><a href="/feature-importance/">Feature importance</a><a href="/forecast/">Forecast</a></span>
+      <a href="/my-runs/" class="cw-runs-link" aria-current="page">My Runs</a>
+      <a href="/?new=1" class="cw-upload-link">Upload report</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <header class="cw-page-heading">
+    <div>
+      <h1>My Runs</h1>
+      <p class="cw-context">One row per report run you can open: the temporary runs made in this browser and the runs saved to the team library. Each button opens that run's PDF, dataset or results.</p>
+    </div>
+  </header>
+
+  <div class="mr-bar">
+    <div class="cw-tabs" id="filters" role="group" aria-label="Which runs to show" hidden>
+      <button type="button" data-show="all" aria-pressed="true">All <span class="tag" id="count-all">0</span></button>
+      <button type="button" data-show="temporary" aria-pressed="false">Temporary runs <span class="tag" id="count-temporary">0</span></button>
+      <button type="button" data-show="library" aria-pressed="false">Saved library runs <span class="tag" id="count-library">0</span></button>
+    </div>
+    <p class="mr-updated" id="updated" role="status"></p>
+  </div>
+
+  <p class="message" id="loading" role="status">Loading the runs…</p>
+  <p class="error" id="load-error" role="alert" hidden></p>
+
+  <div class="mr-empty" id="empty" hidden>
+    <p id="empty-text"></p>
+    <a class="mr-btn mr-primary" href="/?new=1">Upload report</a>
+  </div>
+
+  <div class="mr-wrap" id="table-wrap" hidden>
+    <table class="mr-table">
+      <caption class="sr-only">Report runs, newest first</caption>
+      <thead>
+        <tr>
+          <th scope="col">Timestamp</th>
+          <th scope="col">Run type</th>
+          <th scope="col">Uploaded PDF</th>
+          <th scope="col">Extracted dataset</th>
+          <th scope="col">Method</th>
+          <th scope="col">Feature importance</th>
+          <th scope="col">Forecast</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <p class="mr-note" id="note" hidden></p>
+</main>
+</body>
+</html>

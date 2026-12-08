@@ -348,6 +348,22 @@ class Busy(RuntimeError):
     pass
 
 
+def result_summary(kind: str, result: dict | None) -> str:
+    """One line saying what a finished analysis holds, for lists that link to it."""
+    def count(n: int, noun: str) -> str:
+        return f"{n:,} {noun}{'' if n == 1 else 's'}"
+
+    try:
+        if kind == "forecast":
+            asset = result["assets"][0]
+            return f"{count(len(asset['current_defects']), 'graded row')} · {count(len(asset['areas']), 'area')} scored"
+        report = result["reports"][0]
+        top = report["models"]["all"]["importance"][:1]
+        return f"{count(report['n_analyzed'], 'row')} analyzed" + (f" · strongest: {top[0]['group']}" if top else "")
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
 @dataclass
 class Job:
     id: str
@@ -467,6 +483,12 @@ class Manager:
 
     def get(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
+
+    def latest(self, dataset: str, owner: str | None) -> dict[str, Job]:
+        """The run of each kind to show for one dataset and owner: the answer if there is one, else the last try."""
+        with self.lock:
+            jobs = sorted(self.jobs.values(), key=lambda j: (j.status != "failed", j.created_at))
+        return {job.kind: job for job in jobs if (job.dataset, job.owner) == (dataset, owner)}
 
     def drop(self, job_id: str):
         with self.lock:

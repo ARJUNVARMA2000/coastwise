@@ -27,8 +27,8 @@ body.cw-app { margin: 0; color: var(--navy); background: #f7fafb; font: 15px/1.5
 .cw-nav { display: flex; align-items: center; gap: 28px; }
 .cw-nav a { padding: 10px 0; color: #d6e8ee; font-size: 14px; }
 .cw-nav a:hover, .cw-nav a[aria-current="page"] { color: white; text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 2px; }
-.cw-nav .cw-upload-link { padding: 8px 14px; border: 1px solid #8aa8b6; border-radius: 4px; color: white; white-space: nowrap; }
-.cw-nav .cw-upload-link[aria-current="page"] { background: white; color: var(--navy); border-color: white; text-decoration: none; }
+.cw-nav .cw-upload-link, .cw-nav .cw-runs-link { padding: 8px 14px; border: 1px solid #8aa8b6; border-radius: 4px; color: white; white-space: nowrap; }
+.cw-nav .cw-upload-link[aria-current="page"], .cw-nav .cw-runs-link[aria-current="page"] { background: white; color: var(--navy); border-color: white; text-decoration: none; }
 .cw-header a:focus-visible { outline-color: #8ed7df; }
 .cw-extraction main, .cw-analysis .workspace, .cw-upload .app-layout {
   width: 100%; max-width: 1540px; margin: auto; padding: 0 clamp(20px, 4vw, 64px) 40px;
@@ -166,10 +166,27 @@ body.cw-upload .workspace { width: 100%; padding: 0; min-height: 0; }
 .cw-stage { display: inline-flex; align-items: center; gap: 18px; }
 .cw-stage + .cw-stage::before { content: ""; width: 7px; height: 7px; margin: 0 22px 0 18px; border-top: 1.5px solid #6f8f9d; border-right: 1.5px solid #6f8f9d; transform: rotate(45deg); }
 .cw-stage-name { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: #8fb1bd; margin-right: -6px; }
-.cw-flow .cw-upload-link { margin-left: 32px; }
-@media (max-width: 1100px) {
+.cw-flow .cw-upload-link, .cw-flow .cw-runs-link { margin-left: 32px; }
+/* The two toolbar buttons sit together: My Runs, then Upload report. */
+.cw-flow .cw-runs-link + .cw-upload-link { margin-left: 12px; }
+/* The stage names give way first (below 1280px: room for the My Runs button), then the spacing tightens. */
+@media (max-width: 1280px) {
   .cw-stage-name { display: none; }
   .cw-stage + .cw-stage::before { margin: 0 14px 0 10px; }
+}
+@media (max-width: 1040px) and (min-width: 721px) {
+  .cw-stage { gap: 10px; }
+  .cw-stage + .cw-stage::before { margin: 0 6px 0 2px; }
+  .cw-nav .cw-upload-link, .cw-nav .cw-runs-link { padding: 8px 10px; }
+  .cw-flow .cw-runs-link { margin-left: 12px; }
+  .cw-flow .cw-runs-link + .cw-upload-link { margin-left: 6px; }
+}
+@media (max-width: 900px) and (min-width: 721px) {
+  /* Too narrow for one line: the name takes the first line, the navigation the second. */
+  .cw-header-inner { flex-wrap: wrap; gap: 0 24px; padding-block: 10px; }
+  .cw-nav { width: 100%; }
+  .cw-nav a { font-size: 13px; }
+  .cw-flow .cw-runs-link { margin-left: auto; }
 }
 @media (max-width: 720px) {
   /* Phones: the three stages become three labelled columns. */
@@ -180,6 +197,8 @@ body.cw-upload .workspace { width: 100%; padding: 0; min-height: 0; }
   .cw-stage-name { display: block; margin: 0 0 2px; font-size: 10px; }
   .cw-stage a { padding: 4px 0; }
   .cw-flow .cw-upload-link { grid-column: 1 / -1; justify-self: start; margin-left: 0; }
+  .cw-flow .cw-runs-link { grid-column: 1; justify-self: start; margin-left: 0; padding: 8px 10px; }
+  .cw-flow .cw-runs-link + .cw-upload-link { grid-column: 2 / -1; margin-left: 0; }
 }
 
 /* Live results on the Model pages: run the page's analysis now on a chosen Method B dataset (live-results.js). */
