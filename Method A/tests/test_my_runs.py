@@ -29,6 +29,17 @@ def uploaded_runs(client):
     return [r for r in listed(client) if not r["id"].startswith("published:")]
 
 
+def wait_for_saved_run(client, run_id):
+    assert wait(client, run_id)["status"] == "complete"
+    # My Runs reads the durable index, which the worker updates after the job status.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if any(r["id"] == run_id and r["status"] == "complete" for r in uploaded_runs(client)):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"Completed run {run_id} did not reach the shared library")
+
+
 def test_published_method_b_library_is_the_same_for_team_and_clients(signed):  # noqa: F811
     login, _, _, _ = signed
     expected = {"alameda": 1166, "berkeley": 938, "dsny/2020": 18, "dsny/2021": 15,
@@ -111,7 +122,7 @@ def test_a_temporary_run_is_listed_with_a_link_for_every_cell(live_app):  # noqa
 def test_saved_library_runs_are_listed_for_everyone_as_method_a(private_app):  # noqa: F811
     client, _manager, _durable, pdf = private_app
     first = start(client, upload(client, pdf, private=False))
-    assert wait(client, first)["status"] == "complete"
+    wait_for_saved_run(client, first)
     (row,) = uploaded_runs(client)
     assert (row["id"], row["kept"], row["expires_at"]) == (first, "library", None)
     assert row["method"]["label"] == "Method A" and row["method"]["href"] == "/extraction"
@@ -129,8 +140,8 @@ def test_saved_library_runs_are_listed_for_everyone_as_method_a(private_app):  #
     assert [r["id"] for r in uploaded_runs(TestClient(web.app))] == [first], "the shared library is the same for every browser"
 
     # A second saved run of the same PDF takes its place in the library; the first stays in the history.
-    second = start(client, upload(client, pdf, private=False), replace_version=first)
-    assert wait(client, second)["status"] == "complete"
+    second = start(client, upload(client, pdf, private=False))
+    wait_for_saved_run(client, second)
     rows = {r["id"]: r for r in uploaded_runs(client)}
     assert set(rows) == {first, second} and uploaded_runs(client)[0]["timestamp"] >= uploaded_runs(client)[1]["timestamp"]
     assert rows[second]["dataset"]["state"] == "ready"
@@ -147,9 +158,9 @@ def test_a_client_sign_in_sees_the_library_reports_it_can_open_and_no_more(signe
     login, _manager, _durable, pdf = signed
     team = login(TEAM)
     first = start(team, upload(team, pdf, private=False))
-    assert wait(team, first)["status"] == "complete"
-    second = start(team, upload(team, pdf, private=False), replace_version=first)
-    assert wait(team, second)["status"] == "complete"
+    wait_for_saved_run(team, first)
+    second = start(team, upload(team, pdf, private=False))
+    wait_for_saved_run(team, second)
     assert {r["id"] for r in uploaded_runs(team)} == {first, second}
     client = login(CLIENT)
     assert [(r["id"], r["dataset"]["state"]) for r in uploaded_runs(client)] == [(second, "ready")]
