@@ -31,7 +31,7 @@
     const uid = `cw-live-${kind}`;
     host.innerHTML = `
       <div class="cw-live-bar">
-        <div class="cw-live-text"><strong></strong><span></span></div>
+        <div class="cw-live-text"><strong></strong><span></span><a class="cw-findings-link" hidden>View extracted findings</a></div>
         <button type="button" class="cw-live-reset" hidden>Back to published results</button>
         <button type="button" class="cw-live-run">Run results for this report</button>
       </div>
@@ -68,22 +68,88 @@
     const dialog = q(".cw-live-dialog"), select = q(".cw-live-select"), detail = q(".cw-live-detail");
     const hint = q(".cw-live-hint"), dialogError = q(".cw-live-dialog-error"), go = q(".cw-live-go");
     const overlay = q(".cw-live-overlay");
+    const findings = q(".cw-findings-link"), reports = options.reports;
+    const pageTitle = document.title;
+    const modelLinks = document.querySelectorAll('.cw-nav a[href="/forecast/"], .cw-nav a[href="/feature-importance/"]');
     let datasets = [], waiting = 0, ticker = null;
+    let active = null, expiryTimer = null, loadingDatasets = null;
+
+    function findingsUrl(dataset) {
+      const id = dataset.slice(4); // The API identifies a temporary extraction as run:<id>.
+      return "/extraction?" + new URLSearchParams({ private: id, inspection: "report:" + id, run: id });
+    }
+    function reportDetails(report) {
+      const count = report.defects;
+      return [count == null ? "" : `${count.toLocaleString()} ${count === 1 ? "finding" : "findings"}`,
+        `Expires at ${clock(report.expires_at)}`].filter(Boolean).join(" · ");
+    }
+    function renderReports() {
+      if (!reports) return;
+      const temporary = datasets.filter(d => d.group === "temporary" && d.expires_at * 1000 > Date.now());
+      const current = temporary.find(d => d.id === active?.dataset);
+      if (current) sub.textContent = `Temporary report · ${reportDetails(current)}`;
+      const others = temporary.filter(d => d !== current);
+      reports.hidden = !others.length;
+      reports.querySelector("h2").textContent = current ? "Other temporary reports" : "Your temporary reports";
+      reports.querySelector("ul").innerHTML = others.map(d => `<li>
+        <div><strong>${esc(d.label)}</strong><small>${esc(reportDetails(d))}</small></div>
+        <a href="${esc(findingsUrl(d.id))}">View extracted findings</a>
+        <a href="?${esc(new URLSearchParams({dataset: d.id}))}">Open forecast</a>
+      </li>`).join("");
+      clearTimeout(expiryTimer);
+      if (temporary.length) {
+        const nextExpiry = Math.min(...temporary.map(d => d.expires_at * 1000));
+        expiryTimer = setTimeout(() => reconcileReports(), Math.max(0, nextExpiry - Date.now()));
+      }
+    }
+    function reconcileReports() {
+      if (reports && active?.dataset.startsWith("run:") &&
+          !datasets.some(d => d.id === active.dataset && d.expires_at * 1000 > Date.now())) {
+        options.onReset();
+        showPublished();
+        history.replaceState(null, "", location.pathname);
+        fail("This temporary report expired or was deleted.");
+      } else {
+        renderReports();
+      }
+    }
+    function loadDatasets() {
+      if (!loadingDatasets) {
+        loadingDatasets = api("/api/analysis/datasets").then(data => {
+          datasets = data.datasets;
+          reconcileReports();
+        }).finally(() => { loadingDatasets = null; });
+      }
+      return loadingDatasets;
+    }
 
     function showPublished() {
+      active = null;
+      document.title = pageTitle;
+      findings.hidden = true;
+      host.classList.remove("cw-showing-report");
+      modelLinks.forEach(link => { link.search = ""; });
       bar.classList.remove("is-live");
       heading.textContent = "Published results";
       sub.textContent = options.published;
       runButton.textContent = "Run results for this report";
       resetButton.hidden = true;
+      renderReports();
     }
     function showLive(job) {
+      active = job;
+      const temporary = job.dataset.startsWith("run:");
+      findings.hidden = !temporary;
+      if (temporary) findings.href = findingsUrl(job.dataset);
+      modelLinks.forEach(link => { link.search = temporary ? new URLSearchParams({dataset: job.dataset}).toString() : ""; });
+      document.title = `${job.label} · ${pageTitle}`;
+      host.classList.toggle("cw-showing-report", temporary);
       bar.classList.add("is-live");
-      heading.textContent = `Live results · ${job.label}`;
-      sub.textContent = `The ${noun} was run on this dataset at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
-        + ` (${job.elapsed_seconds < 1 ? "under a second" : Math.round(job.elapsed_seconds) + " s"} of computing). It is not saved: it stays for this visit.`;
+      heading.textContent = job.label;
+      sub.textContent = temporary ? "Temporary report · Available in this browser session" : "Live results · Published dataset";
       runButton.textContent = "Run another dataset";
       resetButton.hidden = false;
+      renderReports();
     }
     function fail(message) { alertBox.hidden = false; alertBox.textContent = message; }
 
@@ -113,7 +179,7 @@
       alertBox.hidden = true; dialogError.hidden = true;
       runButton.disabled = true;
       try {
-        datasets = (await api("/api/analysis/datasets")).datasets;
+        await loadDatasets();
         fill();
         if (dialog.showModal) dialog.showModal(); else dialog.setAttribute("open", "");
         select.focus();
@@ -140,7 +206,9 @@
       ticker = setInterval(() => progress(latest, started), 1000);
       try {
         let job = await api(`/api/analysis/${kind}`, { dataset: id });
-        q(".cw-live-dataset").textContent = job.label;
+        if (token !== waiting) return;
+        label = job.label;
+        q(".cw-live-dataset").textContent = label;
         // Always read the job back: the answer to starting a run never carries the result itself.
         do {
           if (token !== waiting) return;
@@ -153,6 +221,8 @@
         const shown = performance.now() - started;
         if (shown < MIN_VISIBLE_MS) await sleep(MIN_VISIBLE_MS - shown);
         if (token !== waiting) return;
+        const report = datasets.find(d => d.id === id);
+        if (report?.expires_at && report.expires_at * 1000 <= Date.now()) throw new Error("The temporary report expired.");
         options.onResult(job.result, job);
         showLive(job);
         history.replaceState(null, "", `?${new URLSearchParams({ dataset: id })}`);
@@ -185,6 +255,12 @@
     });
 
     showPublished();
+    if (reports) {
+      const refresh = () => loadDatasets().catch(() => fail("Could not refresh your temporary reports. Reload this page to try again."));
+      refresh();
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+      window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });
+    }
     // A link from a run's results page opens straight on that run: /forecast/?dataset=run:<id>
     const linked = new URLSearchParams(location.search).get("dataset");
     if (linked) run(linked, "");

@@ -748,6 +748,7 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
   if (!window.CoastwiseLive) return;
   window.CoastwiseLive.mount({
     host: document.getElementById("live-bar"), kind: "forecast", noun: "forecast",
+    reports: document.getElementById("temporary-reports"),
     published: `Showing the ${published ? published.assets.length : 0} structures forecast in advance. Run the forecast now on any dataset Method B has extracted, including your own temporary runs.`,
     onResult: (result, job) => { draw(result, job); window.scrollTo({ top: 0 }); },
     onReset: showPublished,

@@ -615,6 +615,7 @@ $('x-search').oninput = renderSide;
       $('x-private').hidden = false;
       document.querySelector('h1').textContent = 'Temporary run results';
       const job = await getJson(`/api/runs/${encodeURIComponent(privateRun)}`);
+      document.querySelector('h1').textContent = job.filename || 'Temporary run results';
       document.querySelector('.cw-context').textContent = `${job.method === 'B' ? 'Method B · Layout-aware' : 'Method A'} · Private session`;
       if (job.method === 'B') document.title = 'Coastwise · Method B private results';
       $('x-private-expiry').textContent = `Temporary files expire ${new Date(job.expires_at * 1000).toLocaleString()}.`;
@@ -623,6 +624,9 @@ $('x-search').oninput = renderSide;
         const dataset = new URLSearchParams({dataset: 'run:' + privateRun});
         $('x-private-importance').href = `/feature-importance/?${dataset}`;
         $('x-private-forecast').href = `/forecast/?${dataset}`;
+        for (const link of document.querySelectorAll('.cw-nav a[href="/forecast/"], .cw-nav a[href="/feature-importance/"]')) {
+          link.search = dataset.toString();
+        }
         $('x-private-model').hidden = false;
       }
       document.querySelector('.snapshot a').href = scopedUrl('/api/extraction/download?scope=method_a_one_shot');

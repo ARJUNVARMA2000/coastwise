@@ -189,6 +189,16 @@ body.cw-upload .workspace { width: 100%; padding: 0; min-height: 0; }
 .cw-live-text { flex: 1 1 340px; min-width: 0; display: grid; gap: 2px; }
 .cw-live-text strong { font: 600 15px/1.4 var(--body); color: var(--navy); overflow-wrap: anywhere; }
 .cw-live-text span { font: 13px/1.5 var(--body); color: var(--muted); }
+.cw-findings-link, #temporary-reports a { width: fit-content; color: #0c6678; font: 600 14px/1.5 var(--body); text-underline-offset: 3px; }
+#temporary-reports { margin: 0 0 22px; padding: 14px 16px 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
+#temporary-reports h2 { margin: 0; color: var(--navy); font: 600 16px/1.4 var(--body); }
+#temporary-reports ul { margin: 8px 0 0; padding: 0; list-style: none; }
+#temporary-reports li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 10px 0; border-top: 1px solid var(--line); }
+#temporary-reports li div { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+#temporary-reports small { display: block; color: var(--muted); font: 13px/1.5 var(--body); }
+@media (min-height: 600px) {
+  .cw-forecast .cw-showing-report { position: sticky; top: 0; z-index: 12; }
+}
 .cw-app .cw-live button { min-height: 40px; padding: 9px 16px; border-radius: 4px; border: 1px solid #8aa8b6; background: #fff; color: var(--navy); font: 600 14px/1.2 var(--body); cursor: pointer; }
 .cw-app .cw-live button:hover { background: var(--mist); }
 .cw-app .cw-live .cw-live-run, .cw-app .cw-live .cw-live-go { background: var(--teal); border-color: var(--teal); color: #fff; }
@@ -216,6 +226,7 @@ body.cw-upload .workspace { width: 100%; padding: 0; min-height: 0; }
 .cw-app .cw-live .cw-live-stop { min-height: 36px; margin-top: 8px; padding: 6px 12px; font-size: 13px; font-weight: 500; }
 @media (max-width: 720px) {
   .cw-app .cw-live .cw-live-bar button { width: 100%; }
+  .cw-forecast .cw-showing-report .cw-live-bar button { width: auto; flex: 1 1 110px; padding: 6px 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   /* The wheel stops turning; the stage line and the seconds counter still show the run is alive. */
