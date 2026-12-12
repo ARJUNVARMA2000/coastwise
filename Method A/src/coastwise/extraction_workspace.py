@@ -276,6 +276,8 @@ def download(tables: dict, *, include_scoring: bool = False) -> bytes:
         "See manifest.csv for source identity, extraction contract, selected PDF pages and coverage. "
         "Defect and assessment fields are linked to measurements and citations by their IDs. "
         "The report rating retains its original scope and scale. The project damage grades use "
-        "1 Minor, 2 Moderate, 3 Advanced and 4 Severe. Ungraded outcomes are recorded in grading_status.\n"
+        "1 Minor, 2 Moderate, 3 Advanced and 4 Severe. grading_status says where each grade comes from: "
+        "mapped (inspector code), graded (verified), estimated (unverified model judgement) or "
+        "insufficient_evidence (no grade).\n"
     )
     return method_a_exports.archive(files)

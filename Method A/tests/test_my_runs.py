@@ -119,24 +119,24 @@ def test_a_temporary_run_is_listed_with_a_link_for_every_cell(live_app):  # noqa
     assert uploaded_runs(client) == []
 
 
-def test_saved_library_runs_are_listed_for_everyone_as_method_a(private_app):  # noqa: F811
+def test_saved_library_runs_are_listed_for_everyone_as_method_b(private_app):  # noqa: F811
     client, _manager, _durable, pdf = private_app
     first = start(client, upload(client, pdf, private=False))
     wait_for_saved_run(client, first)
     (row,) = uploaded_runs(client)
     assert (row["id"], row["kept"], row["expires_at"]) == (first, "library", None)
-    assert row["method"]["label"] == "Method A" and row["method"]["href"] == "/extraction"
+    assert row["method"]["label"] == "Method B" and row["method"]["href"] == "/method-b/"
     assert row["dataset"]["state"] == "ready" and row["dataset"]["defects"] == 1
     assert row["dataset"]["href"] == f"/extraction?inspection=report%3A{first}&run={first}"
     assert client.get(f"/api/extraction/inspections/report:{first}").status_code == 200
     shown = client.get(row["pdf"]["href"])
     assert shown.status_code == 200 and shown.headers["content-disposition"] == 'inline; filename="private-inspection.pdf"'
-    # One graded row is too few for feature importance, and the forecast reads Method B datasets: both say so.
+    # One graded row is too few for feature importance, and the forecast leaves saved reports out: both say so.
     cells = row["analyses"]
     assert (cells["feature-importance"]["state"], cells["feature-importance"]["href"]) == ("unavailable", None)
     assert cells["feature-importance"]["detail"] == "Only 1 of its 1 defect rows carry a severity grade (30 are needed)"
     assert (cells["forecast"]["state"], cells["forecast"]["href"], cells["forecast"]["detail"]) == (
-        "unavailable", None, "The forecast runs on Method B datasets only")
+        "unavailable", None, "The forecast does not run on saved reports")
     assert [r["id"] for r in uploaded_runs(TestClient(web.app))] == [first], "the shared library is the same for every browser"
 
     # A second saved run of the same PDF takes its place in the library; the first stays in the history.

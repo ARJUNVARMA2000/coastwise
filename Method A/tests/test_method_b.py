@@ -5,7 +5,7 @@ import pymupdf
 from test_incognito import private_app, start, upload, wait  # noqa: F401 - pytest fixture reuse
 from test_scoring_web import HEADERS
 
-from coastwise import method_b_layout
+from coastwise import method_b_layout, web
 
 
 def table_pdf(path):
@@ -60,14 +60,20 @@ def test_method_b_runs_privately_and_is_labelled(private_app):  # noqa: F811
     assert client.get('/api/extraction').json()['reports'] == []
 
 
-def test_method_b_is_refused_for_saved_uploads(private_app):  # noqa: F811
+def test_saved_uploads_use_method_b_with_the_fixed_settings(private_app):  # noqa: F811
     client, _manager, _durable, pdf = private_app
     upload_id = upload(client, pdf, private=False)
-    response = client.post(f'/api/runs/{upload_id}', headers=HEADERS,
-                           data={'config': json.dumps({'workflow': 'scoring', 'reader': 'layout'})})
-    assert response.status_code == 400 and 'Temporary run' in response.text
-    # Method A on the same saved upload is unchanged.
-    assert start(client, upload_id)
+    # Whatever an older page sends, the server fixes the reader, reasoning, output and cost settings.
+    options = {'workflow': 'scoring', 'reader': 'native', 'reasoning_effort': 'none', 'max_usd': 100}
+    response = client.post(f'/api/runs/{upload_id}', headers=HEADERS, data={'config': json.dumps(options)})
+    assert response.status_code == 200, response.text
+    run = response.json()['id']
+    job = wait(client, run)
+    assert job['status'] == 'complete' and job['method'] == 'B' and not job.get('incognito')
+    result = json.loads((web.ROOT / run / "four_table" / "result.json").read_text())
+    assert result['reader_version'] == method_b_layout.VERSION
+    assert (result['config']['reader'], result['config']['reasoning_effort'], result['config']['max_usd']) == (
+        'layout', 'high', 5.0)
 
 
 def grid_pdf(path, rows, widths=(80, 120, 260)):

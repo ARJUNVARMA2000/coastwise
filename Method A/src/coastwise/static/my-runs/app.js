@@ -110,7 +110,7 @@
     ])));
     $("note").hidden = !runs.length;
     $("note").textContent = `Temporary runs are private to the browser that uploaded them and leave this list when they expire, ${minutes} minutes after processing, or are deleted. `
-      + "Feature importance also runs on a saved library run when enough of its rows carry a severity grade; the forecast runs on Method B datasets. Their results are not saved.";
+      + "Feature importance also runs on a saved library run when enough of its rows carry a severity grade; the forecast does not run on saved reports. Analysis results are not saved.";
   }
 
   async function load() {

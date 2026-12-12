@@ -68,7 +68,7 @@ function renderSide() {
 const TABS = [['defects', 'Defects'], ['components', 'Components'], ['notes', 'Review notes']];
 const GRADES = {1: 'Minor', 2: 'Moderate', 3: 'Advanced', 4: 'Severe'};
 const STATUSES = {
-  graded: 'Graded', uncertain: 'Uncertain', insufficient_evidence: 'Uncertain', failed: 'Uncertain · processing failed',
+  mapped: 'Inspector code', graded: 'Verified', estimated: 'Model estimate', uncertain: 'Uncertain', insufficient_evidence: 'Uncertain', failed: 'Uncertain · processing failed',
   legacy_ungraded: 'Uncertain · ungraded', pending: 'Uncertain · pending',
 };
 const humanize = text => String(text || '').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
@@ -121,8 +121,10 @@ function defectTypeOptions(defects) {
     .map(([id, name]) => [id, `${name} (${counts.get(id).toLocaleString()})`]);
 }
 
-const gradeLabel = d => d.damage_grade ? `${d.damage_grade} ${d.damage_label || GRADES[d.damage_grade]}` : (STATUSES[d.grading_status] || 'Uncertain');
-const gradeBadge = d => `<span class="x-grade" data-grade="${esc(d.damage_grade || d.grading_status)}">${esc(gradeLabel(d))}</span>`;
+const gradeLabel = d => d.damage_grade
+  ? [`${d.damage_grade} ${d.damage_label || GRADES[d.damage_grade]}`, STATUSES[d.grading_status]].filter(Boolean).join(' · ')
+  : (STATUSES[d.grading_status] || 'Uncertain');
+const gradeBadge = d => `<span class="x-grade" data-grade="${esc(d.damage_grade || d.grading_status)}" data-basis="${esc(d.grading_status)}">${esc(gradeLabel(d))}</span>`;
 const reportRating = d => reported(d.severity) && (!d.rating_scope || d.rating_scope === 'defect')
   ? esc(d.severity) : '<span class="x-missing">Not reported</span>';
 const originLabel = i => i.origin === 'replay' ? 'Graded replay' : i.origin === 'upload' ? 'Uploaded' : 'Historical extraction';
