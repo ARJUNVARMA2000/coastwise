@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -30,12 +29,10 @@ from sklearn.impute import SimpleImputer
 from sklearn.model_selection import GroupKFold
 from sklearn.pipeline import make_pipeline
 
+from .analysis_rows import MIN_ROWS, MIN_TYPE_ROWS, code_row, live_element_counts
+
 STATIC = Path(__file__).resolve().parent / "static"
-SEVERITY = {"MN": 1, "MD": 2, "MJ": 3, "SV": 4, "S": 4}
 SEVERITY_WORDS = {1: "Minor", 2: "Moderate", 3: "Major", 4: "Severe"}
-MIN_TYPE_ROWS = 10  # a defect type needs this many analyzed rows to get its own flag
-MIN_ROWS = 30       # fewer graded rows than this cannot support a held-out model
-NAN = float("nan")
 
 
 @dataclass(frozen=True)
@@ -60,48 +57,12 @@ class NotEnoughData(ValueError):
 # --------------------------------------------------------------------------- coding
 
 
-def severity(raw: str) -> float:
-    """Only the inspectors' own codes count: MN, MD, MJ, SV, plus 'MD (Moderate)' and 'S (Severe)'."""
-    match = re.fullmatch(r"(MN|MD|MJ|SV|S)( \((Minor|Moderate|Major|Severe)\))?", raw.strip())
-    return float(SEVERITY[match.group(1)]) if match else NAN
-
-
 def exclusion_reason(raw: str) -> str:
     if raw.strip() in ("", "NR"):
         return "No severity recorded (NR)"
     if raw.strip() == "NONE":
         return "Recorded as no defect"
     return "Severity given in words, not as a code"
-
-
-def number(pattern: str, text: str) -> float:
-    match = re.search(pattern, text)
-    return float(match.group(1)) if match else NAN
-
-
-def position(element: str, generic: bool = False) -> tuple[float, float, str]:
-    """(bent number, row letter as 1..n, hold-out group) parsed from the element name.
-
-    ``generic`` also accepts the looser names a website run produces ("Pile 12-B", "Bent 4", "pile #7").
-    """
-    for pattern in (r"^(.*?) pile (\d+(?:\.\d+)?)-([A-H])",       # PIER 2 pile 47-E, 7.5-G BAT
-                    r"^(.*?), bent (\d+) row ([A-C])",             # ... plumb pile, bent 364 row A
-                    r"^(Bollard|Cleat) at (\d+)-\d+ ([A-HS])"):    # Bollard at 20-21 A
-        match = re.search(pattern, element)
-        if match:
-            bent = float(match.group(2))
-            letter = match.group(3)
-            row = float(ord(letter) - 64) if letter <= "H" else NAN
-            return bent, row, f"bent {int(bent)}"
-    if generic:
-        for pattern in (r"\b(pile)s?\s*#?\s*(\d+)\s*-\s*([A-H])\b", r"\b(bent)\s*#?\s*(\d+)(?:\D+row\s+([A-H])\b)?",
-                        r"\b(pile)s?\s*#?\s*(\d+)"):
-            match = re.search(pattern, element, re.I)
-            if match:
-                letter = match.group(3) if match.lastindex >= 3 else None
-                row = float(ord(letter.upper()) - 64) if letter else NAN
-                return float(match.group(2)), row, f"{match.group(1).lower()} {int(match.group(2))}"
-    return NAN, NAN, element
 
 
 FEATURES: dict[str, dict] = {}
@@ -142,44 +103,9 @@ feature("sign_corrosion_stain", "Corrosion stain", "Associated signs", "binary",
         "Associated signs include a corrosion stain.")
 feature("sign_efflorescence", "Efflorescence", "Associated signs", "binary", "Associated signs include efflorescence.")
 
-ZONES = {"TZ-ML": (1, 1, 3), "TZ-Mid": (1, 0, 2), "Mid-ML": (0, 1, 2), "Mid-water": (0, 0, 1),
-         "Mudline": (0, 1, 1), "Tidal Zone": (1, 0, 1), "Full HT": (1, 1, 3)}
-
-
-def code_row(row: dict, on_element: int) -> dict:
-    """One Method B row as model inputs.
-
-    Rows of a run made on the website may carry ``grade`` (1-4, already decided), ``cls`` (defect class used as
-    the type), ``zone`` (water zone code) and ``live``; published rows carry none of these.
-    """
-    element, measure, signs = row["el"], row["m"], row.get("a", "")
-    bent, pile_row, group = position(element, generic=bool(row.get("live")))
-    tidal, mudline, span = ZONES.get(row.get("zone") or row["loc"], (NAN, NAN, NAN))
-    rounding = re.search(r"\b(MN|MJ) RND\b", measure)
-    return {
-        "id": row["id"], "element": element, "group": group, "type": row.get("cls") or row["t"],
-        "severity": float(row["grade"]) if row.get("grade") is not None else severity(row["s"]),
-        "n_on_element": float(on_element),
-        "batter_pile": float(bool(re.search(r"\bBAT\b|batter", element, re.I))),
-        "mooring_hardware": float(bool(re.match(r"Bollard|Cleat", element))),
-        "bent": bent, "row": pile_row,
-        "zone_tidal": tidal, "zone_mudline": mudline, "zone_span": span,
-        "crack_width_in": number(r"([\d.]+) in wide", measure), "length_ft": number(r"([\d.]+) ft long", measure),
-        "area_sqft": number(r"([\d.]+) sq ft", measure), "depth_in": number(r"([\d.]+) in deep", measure),
-        "percent": number(r"(\d+)(?:-\d+)?%|percent=(?:\d+-)?(\d+)", measure) if "%" in measure
-        else number(r"percent=(\d+)", measure),
-        "corner_rounding": {"MN": 1.0, "MJ": 2.0}[rounding.group(1)] if rounding else NAN,
-        "exposed_reinforcement": float("Exposed Reinf" in measure or "exposed_rebar" in signs),
-        "cause_reinforcement_corrosion": float(row.get("c", "").startswith("corrosion of")),
-        "cause_structural": float(row.get("c", "").startswith("structural")),
-        "sign_corrosion_stain": float("corrosion_stain" in signs),
-        "sign_efflorescence": float("efflorescence" in signs),
-    }
-
-
 def build_table(rows: list[dict]) -> tuple[pd.DataFrame, list[dict], dict[str, dict]]:
     """Coded rows with a usable severity, the excluded rows by reason, and this report's features."""
-    per_element = Counter(r["el"] for r in rows)
+    per_element = live_element_counts(rows)
     table = pd.DataFrame([code_row(r, per_element[r["el"]]) for r in rows])
     raw = pd.Series([r["s"] for r in rows], dtype=object)
     reasons = pd.Series([r.get("skip") or exclusion_reason(r["s"]) for r in rows], dtype=object)

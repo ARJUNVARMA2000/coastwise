@@ -28,15 +28,14 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
+from . import analysis_rows
+
 STATIC = Path(__file__).with_name("static")
 KINDS = {"forecast": "forecast", "feature-importance": "feature importance analysis"}
 MAX_ACTIVE = 2          # the service has one shared CPU
 TIMEOUT_SECONDS = 240
 RESULT_TTL = 3600       # the lifetime of a temporary run after processing
 MIN_VISIBLE_STAGE = "Starting the analysis"
-# Graded defect rows an analysis needs before a saved report is offered for it. Feature importance: the same
-# number as defect_importance.MIN_ROWS, which this module cannot import (pandas stays out of the web process).
-MIN_GRADED = {"feature-importance": 30, "forecast": 1}
 SECRET_NAME = re.compile(r"KEY|SECRET|PASSWORD|TOKEN|CREDENTIAL", re.I)
 
 # --------------------------------------------------------------------------- published datasets
@@ -90,7 +89,8 @@ def published_dataset(key: str) -> tuple[dict | None, str]:
 
 RUN_COLUMNS = {
     "defects": ("defect_id", "obs_id", "defect_category", "defect_type", "severity", "location", "findings_text",
-                "temporal_status", "material", "source_pages", "damage_grade", "grading_status"),
+                "temporal_status", "material", "source_pages", "damage_grade", "grading_status",
+                "rating_association", "rating_scope", "severity_scale", "rating_scale_status", "findings_text_src"),
     "component_observations": ("obs_id", "component_name", "material"),
     "measurements": ("defect_id", "property", "value", "unit", "value_number", "upper"),
     "inspections": ("inspection_id", "report_year"),
@@ -99,11 +99,6 @@ RUN_COLUMNS = {
 INACTIVE = {"historical": "recorded as a past condition", "repaired": "recorded as repaired",
             "proposed": "proposed work, not an observed defect"}
 PROJECT_WORDS = {1: "Minor", 2: "Moderate", 3: "Advanced", 4: "Severe"}
-CODE = re.compile(r"\b(MN|MD|MJ|SV)\b")
-# The inspectors' own severity codes, exactly as forecasting.grade_for reads them (numpy keeps that module
-# out of the web process; a test holds the two copies together).
-SEVERITY_GRADE = {"MN": 1, "MD": 2, "MJ": 3, "SV": 4, "S": 4}
-SEVERITY_RE = re.compile(r"(MN|MD|MJ|SV|S)( \((Minor|Moderate|Major|Severe)\))?")
 INCHES = {"in", "in.", "inch", "inches", '"'}
 FEET = {"ft", "ft.", "foot", "feet", "lf", "'"}
 SQUARE_FEET = {"sq ft", "sq. ft.", "sq.ft.", "sqft", "sf", "ft2", "ft^2", "ft²", "square feet", "square foot"}
@@ -126,65 +121,89 @@ def run_payload(tables: dict, *, run_id: str, filename: str, title: str = "", sa
                        for name, columns in RUN_COLUMNS.items()}}
 
 
-def code_grade(severity) -> tuple[int | None, str]:
-    """(grade 1-4, the code) for the inspector's own severity code in a rating, or (None, "") without one."""
-    raw = _text(severity)
-    if match := SEVERITY_RE.fullmatch(raw) or CODE.search(raw):
-        return SEVERITY_GRADE[match.group(1)], match.group(1)
-    return None, ""
-
-
-def row_grade(defect: dict) -> tuple[int | None, str, str]:
-    """(grade 1-4, where the grade comes from, why the row is left out) for one extracted defect row.
-
-    The grade is the inspector's own severity code when the row has one (MN, MD, MJ, SV), otherwise the project
-    damage grade assigned during extraction, unless that grade is only a model estimate. Rows the report
-    describes as past, repaired or proposed, and rows with neither grade, get none.
-    """
-    status = defect.get("temporal_status") or "current"
+def row_grade(defect: dict, include_estimates: bool = False) -> tuple[int | None, str, str]:
+    """The single grade decision for uploads, menus, exports and both analysis workers."""
+    status = defect.get("temporal_status")
     if status in INACTIVE:
         return None, "", INACTIVE[status]
-    if grade := code_grade(defect.get("severity"))[0]:
-        return grade, "code", ""
-    if defect.get("grading_status") == "estimated":
-        # An unverified model estimate is shown on the extraction page but never enters the analyses.
-        return None, "", "no inspector code, and the project grade is an unverified model estimate"
-    if defect.get("damage_grade") in (1, 2, 3, 4):
-        return int(defect["damage_grade"]), "project", ""
-    return None, "", "no inspector code and no project damage grade"
+    state = defect.get("grading_status")
+    grade = defect.get("damage_grade")
+    if grade not in PROJECT_WORDS or isinstance(grade, bool):
+        grade = None
+    if state == "estimated":
+        if not defect.get("findings_text_src"):
+            return None, "", "no verified finding citation"
+        if include_estimates and grade:
+            return grade, "estimate", ""
+        return None, "", "unverified model estimate"
+    if state == "graded" and grade:
+        return grade, "project", ""
+    if state in (None, "", "mapped") and defect.get("rating_scope") in (None, "", "defect"):
+        association = defect.get("rating_association")
+        if association == "verified" or (not association and not state):
+            scale = defect.get("severity_scale") if defect.get("rating_scale_status") == "reported" else ""
+            coded, _ = analysis_rows.code_grade(defect.get("severity"), scale)
+            if coded:
+                return coded, "code", ""
+    if not state and grade:  # pre-status, rule-graded datasets
+        return grade, "project", ""
+    return None, "", "no supported inspector code or verified grade"
 
 
-def saved_datasets(reports: list[dict], defects: list[dict], kind: str = "") -> list[dict]:
-    """The shared library's saved reports as datasets, each with whether its rows can support ``kind``.
-
-    ``reports`` are the reports the Method A page lists (run_id, report_name, method) and ``defects`` the
-    library's defect rows.
-    A report is offered only when enough of its rows carry a grade, so the menu does not lead to a run that
-    can only fail; the reason is given otherwise.
-    """
-    rows, grades = Counter(), defaultdict(Counter)
-    for defect in defects:
-        rows[defect["run_id"]] += 1
-        if grade := row_grade(defect)[0]:
-            grades[defect["run_id"]][grade] += 1
-    need, out = MIN_GRADED.get(kind, 1), []
-    for report in reports:
-        run_id = report["run_id"]
-        total, graded = rows[run_id], sum(grades[run_id].values())
-        if not total:
-            reason = "no defect rows were extracted from it"
-        elif not graded:
-            reason = f"none of its {total:,} defect rows carries a severity grade"
-        elif graded < need:
-            reason = f"only {graded:,} of its {total:,} defect rows carry a severity grade ({need} are needed)"
-        elif kind == "feature-importance" and len(grades[run_id]) < 2:
+def eligibility(rows: list[dict]) -> dict:
+    """Count eligible current observations, then check dataset-level requirements."""
+    grades = Counter(r["grade"] for r in rows if r["grade"] is not None)
+    count, total = sum(grades.values()), len(rows)
+    empty = ("no defect rows were extracted from it" if not total else
+             f"no eligible grades among {total:,} defect rows" if not count else "")
+    reason = empty
+    if not reason:
+        if count < analysis_rows.MIN_ROWS:
+            reason = f"{count:,} of {total:,} eligible ({analysis_rows.MIN_ROWS} are needed)"
+        elif len(grades) < 2:
             reason = "every graded row has the same severity, so there is no difference to explain"
         else:
-            reason = ""
-        out.append({"id": "saved:" + run_id, "group": "saved", "label": report["report_name"],
-                    "detail": f"{total:,} defect rows · {graded:,} with a severity grade"
-                              f" · saved Method {report.get('method') or 'A'} report",
-                    "defects": total, "graded": graded, "available": not reason, "reason": reason})
+            reason = analysis_rows.feature_blocker(rows)
+    return {"graded": count, "forecast": empty, "feature-importance": reason,
+            "excluded": dict(Counter(r["skip"] for r in rows if r["skip"]))}
+
+
+def grade_summary(tables: dict) -> dict:
+    """Compute once during table projection. Only counts and reasons enter the manifest."""
+    run = run_payload(tables, run_id="", filename="")
+    rows = run_dataset(run)["rows"]
+    strict = eligibility(rows)
+    counts = Counter()
+    for defect, row in zip(tables["defects"], rows, strict=True):
+        source = defect.get("grading_status")
+        counts[source if source in ("mapped", "graded", "estimated") else "ungraded"] += 1
+        defect["analysis_grade"] = row["grade"]
+        defect["analysis_exclusion"] = row["skip"]
+        if source == "estimated":
+            row["grade"], _, row["skip"] = row_grade(defect, True)
+    expanded = eligibility(rows) if counts["estimated"] else strict
+    return {"total": len(rows), **{k: counts[k] for k in ("mapped", "graded", "estimated", "ungraded")},
+            "default": strict, "exploratory": expanded}
+
+
+def dataset_option(summary: dict, kind: str, include_estimates: bool = False) -> dict:
+    mode = summary["exploratory" if include_estimates else "default"]
+    reason = mode.get(kind or "forecast", "")
+    expanded = summary["exploratory"]
+    can_explore = expanded["graded"] > summary["default"]["graded"] and not expanded[kind or "forecast"]
+    if reason and not include_estimates and can_explore:
+        reason += ". Available with model estimates"
+    return {"can_explore": can_explore, "defects": summary["total"], "graded": mode["graded"], "available": not reason,
+            "reason": reason, "grades": summary}
+
+
+def saved_datasets(reports: list[dict], kind: str = "") -> list[dict]:
+    out = []
+    for report in reports:
+        option = dataset_option(report["grades"], kind)
+        out.append({"id": "saved:" + report["run_id"], "group": "saved", "label": report["report_name"],
+                    "detail": f"{option['defects']:,} defect rows · {option['graded']:,} eligible"
+                              f" · saved Method {report.get('method') or 'A'} report", **option})
     return out
 
 
@@ -234,7 +253,6 @@ def run_dataset(run: dict) -> dict:
     damage grade assigned during extraction (1-4), see ``row_grade``. Rows with neither, and rows the report
     describes as past, repaired or proposed, are kept in the dataset with the reason they are left out.
     """
-    from . import forecasting  # numpy; only ever imported in the child process
 
     tables = run["tables"]
     observations = {o["obs_id"]: o for o in tables["component_observations"]}
@@ -247,13 +265,16 @@ def run_dataset(run: dict) -> dict:
         obs = observations.get(d["obs_id"], {})
         location, finding, kind = _text(d.get("location")), _text(d.get("findings_text")), _text(d.get("defect_type"))
         element = _text(obs.get("component_name")) or location or "Element not named"
+        # Older saved reports put a generic "concrete pile" in component_name and the ID in location.
+        if not re.search(r"\d", element) and re.search(r"\bpile\s+\d+(?:\.\d+)?-[A-H]\b", location, re.I):
+            element = location.split(",", 1)[0].strip()
         raw = _text(d.get("severity"))
-        grade, source, skip = row_grade(d)
+        grade, source, skip = row_grade(d, run.get("include_estimates", False))
         if grade:
             basis[source] += 1
-        defect_class = forecasting.classify_defect(kind)
+        defect_class = analysis_rows.classify_defect(kind)
         if defect_class == "other":
-            defect_class = forecasting.classify_defect(finding)
+            defect_class = analysis_rows.classify_defect(finding)
         signs = [name for name, pattern in (
             ("exposed_rebar", r"exposed (?:reinf|rebar|steel|strand)"),
             ("corrosion_stain", r"(?:rust|corrosion)[\s-]*stain|rust[\s-]colou?red"),
@@ -266,8 +287,8 @@ def run_dataset(run: dict) -> dict:
             "c": "", "a": ", ".join(signs), "p": int(pages[0]) if pages else 0, "q": finding or kind or "Defect",
             "src": "website run", "rv": "draft", "bb": None,
             # Decided here, so both analyses read the row the same way.
-            "live": True, "grade": grade, "skip": skip, "cls": defect_class,
-            "cls_label": forecasting.CLASS_LABEL[defect_class], "zone": zone_code(location),
+            "live": True, "grade": grade, "grade_source": source, "skip": skip, "cls": defect_class,
+            "cls_label": analysis_rows.CLASS_LABEL[defect_class], "zone": zone_code(location),
             "mat": _text(d.get("material")) or _text(obs.get("material")),
         })
 
@@ -284,18 +305,17 @@ def run_dataset(run: dict) -> dict:
         notes.append(f"Rows are the saved extraction of this report ({manifest.get('coverage') or 'unrecorded'} "
                      "coverage), as listed on the Method A page. Its coverage gaps and grading limitations are "
                      "shown there and apply here.")
-    if basis["code"] and basis["project"]:
-        notes.append(f"Grades come from two places: {basis['code']} rows carry the inspector's own severity code "
-                     f"(MN = 1, MD = 2, MJ = 3, SV = 4) and {basis['project']} rows have no such code, so they use the "
-                     "project damage grade assigned during extraction (1 minor to 4 severe). The two are treated as "
-                     "one scale; that has not been checked.")
-    elif basis["code"]:
-        notes.append("Grades are the inspector's own severity code on every graded row: MN = 1 minor, MD = 2 "
-                     "moderate, MJ = 3 advanced, SV = 4 severe.")
-    elif basis["project"]:
-        notes.append("No row carries an inspector severity code (MN, MD, MJ, SV), so grades are the project damage "
-                     "grade assigned to each defect during extraction (1 minor to 4 severe): a model judgement "
-                     "under the project rubric, not the inspector's own rating.")
+    if basis["code"]:
+        notes.append(f"Inspector codes supply {basis['code']:,} grades. MN maps to 1, MD to 2, MJ to 3 and SV to 4. "
+                     "S maps to 4 only with evidence that it means Severe.")
+    if basis["project"]:
+        notes.append(f"Locally checked project rules supply {basis['project']:,} grades on the 1 to 4 scale.")
+    if basis["estimate"]:
+        notes.insert(0, f"Exploratory results include {basis['estimate']:,} unverified model estimates. "
+                     "Feature importance may reflect how the model assigned grades. "
+                     "Check the underlying evidence before using the results.")
+    if len(basis) > 1:
+        notes.append("The analysis assumes grades from different sources are comparable. This has not been validated.")
     if not years:
         notes.append(f"The run did not record an inspection year (none in the file name), so years here count "
                      f"from {year}, the year of this run.")
@@ -320,6 +340,15 @@ def analyze(kind: str, payload: dict, say) -> dict:
     """Run one analysis. ``say(stage, done, total)`` reports progress."""
     say("Reading the defect rows", None, None)
     dataset = payload["dataset"] if "dataset" in payload else run_dataset(payload["run"])
+    result = _analyze_dataset(kind, dataset, say)
+    if "run" in payload:
+        result["grading"] = {"include_estimates": payload["run"].get("include_estimates", False),
+                             "sources": dict(Counter(r["grade_source"] for r in dataset["rows"] if r["grade"])),
+                             "excluded": dict(Counter(r["skip"] for r in dataset["rows"] if r["skip"]))}
+    return result
+
+
+def _analyze_dataset(kind: str, dataset: dict, say) -> dict:
     if kind == "forecast":
         from . import forecasting
         say("Fitting deterioration rates and simulating each area", None, None)
@@ -383,6 +412,7 @@ class Job:
     label: str
     owner: str | None = None      # digest of the browser session that owns a temporary run's results
     run_id: str | None = None
+    include_estimates: bool = False
     status: str = "running"
     stage: str = MIN_VISIBLE_STAGE
     done: int | None = None
@@ -396,7 +426,7 @@ class Job:
     def public(self, with_result: bool = False) -> dict:
         end = self.finished_at or time.time()
         view = {"id": self.id, "kind": self.kind, "dataset": self.dataset, "label": self.label,
-                "status": self.status, "stage": self.stage, "done": self.done, "total": self.total,
+                "status": self.status, "stage": self.stage, "include_estimates": self.include_estimates, "done": self.done, "total": self.total,
                 "error": self.error, "elapsed_seconds": round(end - self.created_at, 1)}
         if with_result and self.status == "complete":
             view["result"] = self.result
@@ -419,14 +449,15 @@ class Manager:
 
     def start(self, kind: str, dataset: str, label: str, payload: dict, *, owner: str | None = None,
               run_id: str | None = None) -> Job:
+        estimates = payload.get("run", {}).get("include_estimates", False)
         with self.lock:
             # The same question asked again gets the answer already computed (or the run already under way).
             for job in sorted(self.jobs.values(), key=lambda j: -j.created_at):
-                if (job.kind, job.dataset, job.owner) == (kind, dataset, owner) and job.status != "failed":
+                if (job.kind, job.dataset, job.owner, job.include_estimates) == (kind, dataset, owner, estimates) and job.status != "failed":
                     return job
             if sum(j.status == "running" for j in self.jobs.values()) >= MAX_ACTIVE:
                 raise Busy("Two analyses are already running. Try again in a moment.")
-            job = Job(str(uuid.uuid4()), kind, dataset, label, owner, run_id)
+            job = Job(str(uuid.uuid4()), kind, dataset, label, owner, run_id, include_estimates=estimates)
             self.jobs[job.id] = job
         threading.Thread(target=self._run, args=(job, payload), daemon=True, name=f"analysis-{job.id[:8]}").start()
         return job
@@ -499,7 +530,7 @@ class Manager:
         """The run of each kind to show for one dataset and owner: the answer if there is one, else the last try."""
         with self.lock:
             jobs = sorted(self.jobs.values(), key=lambda j: (j.status != "failed", j.created_at))
-        return {job.kind: job for job in jobs if (job.dataset, job.owner) == (dataset, owner)}
+        return {job.kind: job for job in jobs if (job.dataset, job.owner) == (dataset, owner) and not job.include_estimates}
 
     def drop(self, job_id: str):
         with self.lock:

@@ -19,18 +19,22 @@ form_mark) so quotes stay checkable against exactly the text the model saw.
 from __future__ import annotations
 
 import csv
+import gc
 import io
+import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import pymupdf
 
-VERSION = "method-b-layout-4"
+VERSION = "method-b-layout-5"
 LOW_TEXT_CHARS = 50
 OCR_DPI = 200
+MAX_OCR_EDGE = 3400  # Pixels. A 42 x 56 inch drawing at 200 dpi would exceed 90 million pixels.
 OCR_MIN_CONFIDENCE = 50  # mean tesseract word confidence (0–100); below this the page is treated as an image
 RATING_CODES = ("NI", "ND", "MN", "MD", "MJ", "SV")
 LIMITATION = ("Method B layout-aware text: tables are rebuilt by cell position and read row by row with "
@@ -218,22 +222,45 @@ def form_marks(page, tol: float = 8.0) -> list[dict]:
     return out
 
 
-def ocr_paragraphs(page, number: int) -> tuple[list[dict], float | None, str]:
+def ocr_paragraphs(page, number: int, check=None) -> tuple[list[dict], float | None, str]:
     """OCR one page into tesseract paragraphs. Returns (paragraphs, mean confidence 0–1, problem)."""
     if not shutil.which("tesseract"):
         return [], None, "tesseract unavailable"
     with tempfile.TemporaryDirectory(prefix="coastwise-ocr-") as tmp:
         png = Path(tmp) / f"p{number}.png"
-        png.write_bytes(page.get_pixmap(dpi=OCR_DPI, alpha=False).tobytes("png"))
+        zoom = min(OCR_DPI / 72, MAX_OCR_EDGE / max(page.rect.width, page.rect.height))
+        page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), colorspace=pymupdf.csGRAY, alpha=False).save(png)
+        # Drop decoded image tiles before Tesseract starts or the next drawing is read.
+        pymupdf.TOOLS.store_shrink(100)
+        if check:
+            check()
         try:
-            proc = subprocess.run(["tesseract", str(png), "stdout", "-l", "eng", "tsv"],
-                                  capture_output=True, text=True, timeout=120, check=True)
-        except (subprocess.SubprocessError, OSError) as exc:
+            proc = subprocess.Popen(["tesseract", str(png), "stdout", "-l", "eng", "tsv"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                    env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+        except OSError as exc:
             return [], None, f"OCR failed ({type(exc).__name__})"
-    scale = 72 / OCR_DPI
+        try:
+            deadline = time.monotonic() + 120
+            while True:
+                if check:
+                    check()
+                try:
+                    text_out, _ = proc.communicate(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        return [], None, "OCR timed out"
+            if proc.returncode:
+                return [], None, "OCR failed"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+    scale = 1 / zoom
     groups: dict[tuple, dict] = {}
     confidences = []
-    for row in csv.DictReader(io.StringIO(proc.stdout), delimiter="\t", quoting=csv.QUOTE_NONE):
+    for row in csv.DictReader(io.StringIO(text_out), delimiter="\t", quoting=csv.QUOTE_NONE):
         text = (row.get("text") or "").strip()
         if not text:
             continue
@@ -252,7 +279,7 @@ def ocr_paragraphs(page, number: int) -> tuple[list[dict], float | None, str]:
              for g in groups.values()], round(mean / 100, 2), "")
 
 
-def layout_pages(pdf: Path, only: set[int] | None = None) -> tuple[list[dict], dict]:
+def layout_pages(pdf: Path, only: set[int] | None = None, *, check=None) -> tuple[list[dict], dict]:
     """Pages in the one-shot pipeline's shape ({page, height, paragraphs:[{n, text, bbox, origin}]}).
 
     ``only`` limits the work (OCR, table rebuilding) to the selected PDF pages; the page just before a
@@ -265,18 +292,26 @@ def layout_pages(pdf: Path, only: set[int] | None = None) -> tuple[list[dict], d
         if not document.is_pdf or document.needs_pass:
             raise ValueError("Use an unlocked PDF")
         for number, page in enumerate(document, start=1):
+            if check:
+                check()
             if only is not None and number not in only:
                 if number + 1 in only:
                     _, _, carried = _table_paragraphs(page, None)
                 continue
+            if number % 10 == 0:
+                # Release images and cyclic references retained by the table reader on large reports.
+                pymupdf.TOOLS.store_shrink(100)
+                gc.collect()
             native = [b for b in page.get_text("blocks", sort=False) if b[6] == 0 and b[4].strip()]
             paragraphs = []
             if sum(len(b[4].strip()) for b in native) < LOW_TEXT_CHARS and page.get_images():
-                found, confidence, problem = ocr_paragraphs(page, number)
+                found, confidence, problem = ocr_paragraphs(page, number, check)
                 if found:
                     paragraphs += found
                     stats["ocr_pages"].append({"page": number, "confidence": confidence})
                 else:
+                    # An isolated footer on a scanned page cannot establish successful coverage.
+                    native = []
                     stats["ocr_skipped"].append({"page": number, "confidence": confidence, "reason": problem})
             rows, areas, carried = _table_paragraphs(page, carried)
             if rows:
