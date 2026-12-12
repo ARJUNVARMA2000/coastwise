@@ -67,7 +67,7 @@ function renderForecast(D, live, key) {
     },
     // A Method B run made on this site: graded by the inspector's code where a row has one, else the project grade.
     method_b_live: {
-      timeline: "Grade of every graded defect row this Method B run extracted",
+      timeline: "Grades of eligible defects in this inspection",
       links: "The same element and defect class seen in consecutive reports. This run holds one inspection, so there are none here; the training pairs come from other structures.",
       // Shown as a warning block while nothing of this structure has been seen at two points in time.
       warning: {
@@ -76,7 +76,7 @@ function renderForecast(D, live, key) {
         advice: ["For more accurate results, ", "this structure needs a second inspection from a different point in time."],
       },
       notice: "Read the repair years as a what-if under those rates, not as a calibrated forecast for this structure. The rows are a draft extraction; how each was graded is in the method notes.",
-      defects: year => `Every graded defect row this Method B run extracted (inspection year ${year}).`,
+      defects: year => `Eligible defects from this report (inspection year ${year}).`,
     },
     method_a: {
       timeline: "Method A's model-assigned damage grade for every extracted defect, per report",
@@ -88,7 +88,9 @@ function renderForecast(D, live, key) {
   const repeatAssets = D.assets.filter(a => a.coverage && a.coverage.multi_year_tracks > 0);
   const kpis = [
     ["Inspection reports", T.reports, `${T.assets} structures · ${repeatAssets.length} with repeat inspections shown`],
-    ["Current defects", num(T.current_defects), `${num(T.method_b_defects)} from Method B rows (of ${num(D.source.defect_rows)})`],
+    ["Current defects", num(T.current_defects), D.grading
+      ? num(D.source.defect_rows) + " extracted · " + num(D.grading.sources.estimate || 0) + " model estimates used"
+      : `${num(T.method_b_defects)} from Method B rows (of ${num(D.source.defect_rows)})`],
     ["Areas scored", D.assets.reduce((n, a) => n + a.areas.length, 0),
       `${D.assets.reduce((n, a) => n + a.areas.filter(x => x.band_key === "immediate").length, 0)} critical now · ${D.assets.reduce((n, a) => n + a.areas.filter(x => x.next_band_key === "immediate").length, 0)} at the next inspection`],
     ["Linked transitions", T.fit_pairs, `used to fit the rates · ${T.pairs} pairs · ${T.pair_outcomes.worsened || 0} worsened, ${T.pair_outcomes.stable || 0} stable`],
@@ -649,7 +651,8 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
         el("td", { class: "loc" }, [document.createTextNode(d.location || "(location not stated)"),
           worstKeys.has(d.unit_key) && d.grade === worstG ? el("span", { class: "chip", text: "sets worst grade" }) : ""]),
         el("td", {}, [document.createTextNode(d.defect_type_raw || "(unnamed)"), el("span", { class: "sub", text: d.defect_class_label + (d.material ? " · " + cap(d.material) : "") })]),
-        el("td", {}, [gradeBadge(d.grade, d.grade_label)]),
+        el("td", {}, [gradeBadge(d.grade, d.grade_label),
+          d.grade_source === "estimate" ? el("span", { class: "chip", text: "Model estimate" }) : null]),
         el("td", {}, [statusBadge(d.action_key, d.action_now, d.action_window)]),
         el("td", {}, d.grade >= 4 ? [el("span", { class: "muted small", text: "4 severe · top grade" })] : [probBar(d.next_grade_probs),
           el("span", { class: "sub", text: `likely ${d.next_grade_likely} ${GRADES[d.next_grade_likely]} · ${fmtP(d.p_worse_by_next)} worse than now` })]),
@@ -724,7 +727,7 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
 }
 
 /* The Dataset menu. It lists the structures forecast in advance (window.FORECAST_DATA) and, from the server's
-   list (GET /api/analysis/datasets), this browser's temporary Method B runs and the published Method B
+   list (GET /api/analysis/datasets), saved reports, this browser's temporary runs and the published Method B
    datasets. A structure forecast in advance shows at once; any other dataset is forecast now by
    live-results.js, and its result replaces #page-body. */
 (function () {
@@ -738,7 +741,8 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
   const published = window.FORECAST_DATA;
   // Menu sections, in order. "shown" holds the dataset on screen when the list does not have it.
   const GROUPS = [["shown", "Showing now"], ["temporary", "Your temporary runs (this browser)"],
-    ["advance", "Structures forecast in advance"], ["published", "Published Method B datasets"]];
+    ["advance", "Structures forecast in advance"], ["published", "Published Method B datasets"],
+    ["saved", "Saved reports on this site"]];
   // The structures forecast in advance: those followed across inspections first, then the most defects.
   const structures = published ? [...published.assets].sort((a, b) => {
     const ra = a.coverage?.multi_year_tracks || 0, rb = b.coverage?.multi_year_tracks || 0;
@@ -775,7 +779,7 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
       + GROUPS.map(([key, label]) => {
         const rows = list.filter(d => d.group === key);
         return rows.length ? `<optgroup label="${esc(label)}">${rows.map(d =>
-          `<option value="${esc(d.id)}"${d.available ? "" : " disabled"}>${esc(d.label)}${d.available ? "" : " (not available)"}</option>`).join("")}</optgroup>` : "";
+          `<option value="${esc(d.id)}"${d.available || d.can_explore ? "" : " disabled"}>${esc(d.label)}${d.available ? "" : d.can_explore ? " (estimates available)" : " (not available)"}</option>`).join("")}</optgroup>` : "";
       }).join("");
     menu.value = state.shown;
     const chosen = list.find(d => d.id === state.shown);
@@ -784,7 +788,7 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
     // A menu cannot say why an entry is greyed out, so the reasons are listed beside it.
     const blocked = list.filter(d => !d.available);
     byId("datasetBlocked").hidden = !blocked.length;
-    byId("datasetBlocked").innerHTML = `<summary>${blocked.length} ${blocked.length === 1 ? "dataset" : "datasets"} cannot be forecast</summary>`
+    byId("datasetBlocked").innerHTML = `<summary>${blocked.length} ${blocked.length === 1 ? "dataset" : "datasets"} unavailable with default grades</summary>`
       + `<ul>${blocked.map(d => `<li><b>${esc(d.label)}</b>: ${esc(d.reason)}</li>`).join("")}</ul>`;
   }
 
@@ -808,7 +812,7 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
   }
 
   // The person chose a dataset: show its forecast made in advance, or run the forecast on it now.
-  async function choose(id) {
+  async function choose(id, includeEstimates = false) {
     const asset = advance(id);
     if (asset) {
       showAdvance(asset);
@@ -816,7 +820,7 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
       return;
     }
     const chosen = state.datasets.find(d => d.id === id);
-    const shown = live ? await live.run(id, chosen ? chosen.label : "") : false;
+    const shown = live ? await live.run(id, chosen ? chosen.label : "", includeEstimates) : false;
     // A run that failed or was stopped leaves the earlier dataset on screen: the menu must say so.
     if (!shown) renderDatasets();
   }
@@ -838,12 +842,11 @@ $("#ad-sev-next-head").textContent = `Next (${nextYear})`;
       },
       onReset: showDefault,
       onStop: renderDatasets,
-      // The forecast reads Method B datasets: saved Method A reports are left to Feature importance.
-      onDatasets: list => { state.datasets = list.filter(d => d.group === "temporary" || d.group === "published"); renderDatasets(); },
+      onDatasets: list => { state.datasets = list; renderDatasets(); },
     });
   }
   // A link opens straight on its dataset: /forecast/?dataset=run:<id> from a run's results page or My Runs.
   const linked = new URLSearchParams(location.search).get("dataset") || "";
   if (advance(linked)) showAdvance(advance(linked)); else showDefault();
-  if (linked && !advance(linked)) choose(linked);
+  if (linked && !advance(linked)) choose(linked, new URLSearchParams(location.search).get("estimates") === "1");
 })();
