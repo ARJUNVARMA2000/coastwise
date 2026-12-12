@@ -49,3 +49,6 @@
   .mr-table td, .mr-table td:nth-child(n) { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .mr-table td::before { padding-top: 0; }
 }
+
+.cw-runs .mr-cell .mr-remove { padding: 6px 10px; border: 1px solid #bb8175; border-radius: 4px; background: white; color: #943b2c; cursor: pointer; font: 600 13px/1.3 var(--body); }
+.cw-runs .mr-cell .mr-remove:hover { background: #fff0eb; }

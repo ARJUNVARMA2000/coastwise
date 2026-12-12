@@ -56,6 +56,8 @@
     return el("td", { "data-label": LABELS[1] }, [el("div", { class: "mr-cell" }, [
       el("span", { class: "mr-type " + (temporary ? "is-temporary" : "is-saved"), text: temporary ? "Temporary run" : "Saved library run" }),
       el("span", { class: "sub", text: kept }),
+      temporary ? el("button", { type: "button", class: "mr-remove", "data-remove": run.id,
+        text: run.dataset.state === "running" ? "Cancel and delete" : "Delete" }) : null,
     ])]);
   }
 
@@ -70,11 +72,13 @@
   function datasetCell(run) {
     const d = run.dataset, name = run.pdf.filename;
     const rows = d.defects == null ? "" : `${number(d.defects)} defect row${d.defects === 1 ? "" : "s"}`;
+    const g = run.grades;
+    const breakdown = g ? [g.mapped + " inspector", g.graded + " verified", g.estimated + " estimated", g.ungraded + " ungraded"].join(" · ") : "";
     if (d.state === "ready") return cell(COLUMN["Extracted dataset"], { label: "View dataset", href: d.href, primary: true, describe: `View the dataset extracted from ${name}`,
-      tag: run.status === "partial" ? ["wait", "Partial"] : null, sub: [rows, d.detail].filter(Boolean).join(" · ") });
+      tag: run.status === "partial" ? ["wait", "Partial"] : null, sub: [rows, breakdown, d.detail].filter(Boolean).join(" · ") });
     if (d.state === "running") return cell(COLUMN["Extracted dataset"], { label: "View progress", href: d.href, describe: `View the progress of ${name}`, tag: ["wait", "Processing"], sub: d.detail });
     if (d.state === "failed") return cell(COLUMN["Extracted dataset"], { label: "See what happened", href: d.href, quiet: true, describe: `See why the run on ${name} did not finish`, tag: ["bad", "No dataset"], sub: d.detail });
-    return cell(COLUMN["Extracted dataset"], { label: "Not shown", sub: [rows, d.detail].filter(Boolean).join(" · ") });
+    return cell(COLUMN["Extracted dataset"], { label: "Not shown", sub: [rows, breakdown, d.detail].filter(Boolean).join(" · ") });
   }
 
   function methodCell(run) {
@@ -88,7 +92,8 @@
       tag: ["ok", "Ready"], sub: [a.detail, a.finished_at ? `computed ${clock(a.finished_at)}` : ""].filter(Boolean).join(" · ") });
     if (a.state === "running") return cell(index, { label: "View progress", href: a.href, describe: `View the ${noun} run for ${name}`, tag: ["wait", "Running"], sub: a.detail });
     if (a.state === "failed") return cell(index, { label: "Try again", href: a.href, quiet: true, describe: `Run the ${noun} again for ${name}`, tag: ["bad", "No result"], sub: a.detail });
-    if (a.state === "not_run") return cell(index, { label: "Run now", href: a.href, describe: `Run the ${noun} for ${name}`, sub: "Not run yet. Takes a few seconds." });
+    if (a.state === "explore") return cell(index, { label: "Run with estimates", href: a.href, quiet: true, sub: a.detail });
+    if (a.state === "not_run") return cell(index, { label: "Run now", href: a.href, describe: `Run the ${noun} for ${name}`, sub: a.detail });
     return cell(index, { label: "Not available", sub: a.detail });
   }
 
@@ -110,8 +115,31 @@
     ])));
     $("note").hidden = !runs.length;
     $("note").textContent = `Temporary runs are private to the browser that uploaded them and leave this list when they expire, ${minutes} minutes after processing, or are deleted. `
-      + "Feature importance also runs on a saved library run when enough of its rows carry a severity grade; the forecast does not run on saved reports. Analysis results are not saved.";
+      + "Saved and temporary reports use inspector codes and verified grades by default. Run with estimates adds unverified model grades for that analysis.";
   }
+
+  $("rows").addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-remove]");
+    if (!button) return;
+    const id = button.dataset.remove;
+    const run = runs.find(r => r.id === id && r.kept === "temporary");
+    if (!run || !confirm(button.textContent + " the temporary run for " + run.pdf.filename + "?")) return;
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/runs/" + encodeURIComponent(id), {
+        method: "DELETE", headers: {"X-Coastwise-Request": "1"}, credentials: "same-origin",
+      });
+      if (!response.ok && response.status !== 404) throw new Error();
+      sessionStorage.removeItem("coastwise-method-a-" + id);
+      runs = runs.filter(r => r.id !== id);
+      render();
+      await load();
+    } catch {
+      button.disabled = false;
+      $("load-error").textContent = "Could not delete the temporary run. Try again.";
+      $("load-error").hidden = false;
+    }
+  });
 
   async function load() {
     clearTimeout(timer);
