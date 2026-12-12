@@ -9,7 +9,7 @@
 <script src="app.js" defer></script>
 </head>
 <body class="cw-app cw-review">
-<a class="skip-link" href="#main">Skip to the questions</a>
+<a class="skip-link" href="#main">Skip to the answer key</a>
 <header class="cw-header">
   <div class="cw-header-inner">
     <a class="cw-brand" href="/extraction" aria-label="Coastwise home"><span aria-hidden="true">≋</span>coastwise</a>
@@ -27,7 +27,7 @@
   <header class="cw-page-heading">
     <div>
       <h1>Answer key</h1>
-      <p class="cw-context">The checked version of each report that both methods are scored against. Three labelling choices need your call.</p>
+      <p class="cw-context">Compare 20 sample records with the Alameda and Berkeley reports. The full reference dataset also contains draft labels.</p>
     </div>
   </header>
 
@@ -35,10 +35,10 @@
   <p class="error" id="load-error" role="alert" hidden></p>
 
   <div id="content" hidden>
-    <section aria-labelledby="q-title">
-      <h2 id="q-title">Three questions for Mira</h2>
-      <div class="ak-questions" id="questions"></div>
-    </section>
+    <details class="ak-more">
+      <summary>How the reference labels are assigned</summary>
+      <ol class="ak-rules" id="rules"></ol>
+    </details>
 
     <section class="section" aria-labelledby="rows-title">
       <h2 id="rows-title">What a person checked</h2>
@@ -48,10 +48,7 @@
       <div class="ak-rows" id="rows"></div>
     </section>
 
-    <details class="section ak-more">
-      <summary>Rules the answer key already follows</summary>
-      <ol class="ak-rules" id="rules"></ol>
-    </details>
+    <p>For DSNY, the reference data includes 30 checked rows across the 2020 to 2025 inspections. <a href="/method-b/">Browse Method B records</a>.</p>
   </div>
 </main>
 
