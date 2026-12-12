@@ -99,7 +99,7 @@ def grading_status(defects: list[dict], audited: bool) -> str:
     states = {r["grading_status"] for r in defects}
     if states == {"failed"}:
         return "failed"
-    return "partial" if states & {"failed", "pending"} else "complete"
+    return "partial" if states & {"failed", "pending", "estimated", "insufficient_evidence"} else "complete"
 
 
 def upload_tables(tables: dict, result: dict, run_id: str) -> dict:
@@ -127,7 +127,14 @@ def upload_tables(tables: dict, result: dict, run_id: str) -> dict:
 def saved_upload(run_id: str, directory: Path, result_stamp: int, grading_stamp: int) -> dict:
     raw = json.loads((directory / "result.json").read_text())
     if raw.get("schema_version") == ONE_SHOT_VERSION:
-        from .method_a_one_shot import to_tables
+        from .method_a_one_shot import structure_ratings, to_tables
+        if "structure_ratings" not in raw:
+            # Earlier uploads already have the reader output. Never rerun inference or edit its saved files.
+            original = json.loads((directory / "input.json").read_text())
+            selected = set(raw["coverage"].get("selected_pdf_pages", []))
+            if original.get("input_sha256") == raw["input_sha256"]:
+                raw["structure_ratings"] = structure_ratings(
+                    [p for p in original.get("pages", []) if not selected or p["page"] in selected])
         return upload_tables(to_tables(raw), raw, run_id)
     raise ValueError("Only current Method A one-shot results are available")
 
@@ -205,7 +212,8 @@ def report_summary(tables: dict, run_id: str, manifest: dict) -> dict:
             "structure_group_count": len(inspections),
             "n_component_obs": sum(r["n_component_obs"] for r in inspections),
             "n_defects": sum(r["n_defects"] for r in inspections),
-            "coverage": manifest["coverage"], "grading_status": manifest["grading_status"]}
+            "coverage": manifest["coverage"], "grading_status": manifest["grading_status"],
+            "grades": manifest.get("grades")}
 
 
 def inspection_tables(tables: dict, inspection_id: str) -> dict | None:
@@ -278,6 +286,7 @@ def download(tables: dict, *, include_scoring: bool = False) -> bytes:
         "The report rating retains its original scope and scale. The project damage grades use "
         "1 Minor, 2 Moderate, 3 Advanced and 4 Severe. grading_status says where each grade comes from: "
         "mapped (inspector code), graded (verified), estimated (unverified model judgement) or "
-        "insufficient_evidence (no grade).\n"
+        "insufficient_evidence (no grade). analysis_grade and analysis_exclusion explain the default "
+        "analysis inputs. See manifest.grades for the optional exploratory counts.\n"
     )
     return method_a_exports.archive(files)

@@ -103,6 +103,8 @@ def test_one_shot_upload_persists_grade_rating_evidence_and_matching_exports(tmp
     assert (defect["severity"], defect["severity_scale"]) == ("Poor", "ASCE condition scale")
     assert defect["damage_grade"] == 4 and defect["grading_status"] == "graded"
     assert defect["assessment_rule_id"] == "steel.perforation"
+    assert defect["analysis_grade"] == 4 and not defect["analysis_exclusion"]
+    assert dataset["manifest"][0]["grades"]["default"]["graded"] == 1
 
     inspection, = dataset["inspections"]
     assert inspection["coverage"] == "complete"
@@ -136,12 +138,16 @@ def test_one_shot_upload_persists_grade_rating_evidence_and_matching_exports(tmp
         csv_rows = list(csv.DictReader(io.StringIO(archive.read("defects.csv").decode())))
         assert len(csv_rows) == 1 and csv_rows[0]["defect_id"] == defect["defect_id"]
         assert csv_rows[0]["damage_grade"] == "4" and csv_rows[0]["severity"] == "Poor"
+        assert csv_rows[0]["analysis_grade"] == "4" and not csv_rows[0]["analysis_exclusion"]
         book = load_workbook(io.BytesIO(archive.read("four-table.xlsx")), read_only=True)
         try:
             rows = list(book["defects"].values)
             columns = {name: index for index, name in enumerate(rows[0])}
             assert rows[1][columns["defect_id"]] == defect["defect_id"]
             assert rows[1][columns["damage_grade"]] == "4"
+            assert rows[1][columns["analysis_grade"]] == "4" and not rows[1][columns["analysis_exclusion"]]
+            header, values = book["manifest"].values
+            assert json.loads(values[header.index("grades")]) == dataset["manifest"][0]["grades"]
         finally:
             book.close()
     monkeypatch.setattr(web, "JOBS", {})

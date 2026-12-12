@@ -200,3 +200,8 @@ a.x-chip:hover { background: #dff0f4; text-decoration: underline; }
 .x-publication-warning { margin: .8rem 0 1rem; padding: .75rem 1rem; border-left: 3px solid #a56d21; background: #fbf3e5; font-size: .86rem; color: #614216; }
 .x-publication-warning ul { margin: .4rem 0 0; padding-left: 1.2rem; line-height: 1.5; }
 .x-publication-warning summary { cursor: pointer; font-weight: 650; }
+
+.x-grade-summary { display: grid; gap: .4rem; font-size: .86rem; margin: .7rem 0; padding: .9rem; border: 1px solid var(--line); border-radius: 6px; color: var(--navy); }
+.x-grade-summary a { color: var(--teal); font-weight: 650; }
+.x-sources { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; padding-bottom: .55rem; border-bottom: 1px solid var(--line); }
+.x-sources b { font-size: 1.1rem; margin-right: .15rem; }

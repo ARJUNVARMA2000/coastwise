@@ -102,7 +102,7 @@ function renderDistribution() {
       <text x="${cx}" y="${H - bottom + 33}" text-anchor="middle">${word(s)}</text>`;
   });
   body += `<line class="zero" x1="${left}" x2="${W}" y1="${y(0)}" y2="${y(0)}"/>`;
-  $("distChart").innerHTML = svg(W, H, body, "Number of defects per severity code");
+  $("distChart").innerHTML = svg(W, H, body, "Number of defects per severity grade");
 }
 
 function renderModelCheck() {
@@ -221,16 +221,20 @@ function renderDetail() {
 
 function renderTables() {
   const r = state.report;
-  const source = state.shown.split(":")[0];
+  const [source, id] = state.shown.split(":");
+  const sources = state.data.grading?.sources || {};
+  const basis = [[sources.code, "inspector codes"], [sources.project, "verified rule grades"],
+    [sources.estimate, "unverified model estimates"]].filter(([n]) => n)
+    .map(([n, label]) => count(n) + " " + label).join(" · ");
   $("rowsIntro").textContent = r.live
-    ? `${count(r.n_analyzed)} of the ${count(r.n_rows)} defect rows of ${r.name} (${state.data.source.file}) carry a grade and are analyzed: the inspector's severity code where a row has one, otherwise the project damage grade.`
+    ? `${count(r.n_analyzed)} of the ${count(r.n_rows)} defect rows of ${r.name} (${state.data.source.file}) are included in this analysis.`
     : `${count(r.n_analyzed)} of the ${count(r.n_rows)} Method B rows for ${r.name} carry one of the inspector's severity codes (MN, MD, MJ, SV) and are analyzed.`;
-  const [href, page] = source === "saved" ? ["/extraction", "Method A page"]
+  const [href, page] = source === "saved" ? ["/extraction?" + new URLSearchParams({run: id, inspection: "report:" + id}), "saved report"]
     : source === "run" ? [`/extraction?${new URLSearchParams({ private: state.shown.slice(4) })}`, "results page of this run"]
       : ["/method-b/", "Method B page"];
   $("rowsSource").innerHTML = `The rows themselves, with their source quotes and pages, are on the <a href="${esc(href)}">${page}</a>.`;
   $("rowsTable").innerHTML = "<tr><th>Rows</th><th>Count</th><th>Examples of what was recorded</th></tr>"
-    + `<tr><td>Analyzed</td><td class="numeric">${count(r.n_analyzed)}</td><td>${r.live ? "MN, MD, MJ, SV, or project grade 1 to 4" : "MN, MD, MJ, SV"}</td></tr>`
+    + `<tr><td>Analyzed</td><td class="numeric">${count(r.n_analyzed)}</td><td>${r.live ? esc(basis) : "MN, MD, MJ, SV"}</td></tr>`
     + r.excluded.map((e) => `<tr><td>Excluded: ${esc(e.reason)}</td><td class="numeric">${count(e.n)}</td><td>${esc(e.examples.join(", ") || "—")}</td></tr>`).join("");
   $("featureTable").innerHTML = "<tr><th>Feature</th><th>Group</th><th>Kind</th><th>Filled</th><th>How it was coded</th></tr>"
     + r.features.map((f) => `<tr><td>${esc(f.label)}<br><code>${esc(f.key)}</code></td><td>${esc(f.group)}</td><td>${esc(f.kind)}</td>
@@ -269,7 +273,7 @@ function renderDatasets() {
     + GROUPS.map(([key, label]) => {
       const rows = list.filter((d) => d.group === key);
       return rows.length ? `<optgroup label="${esc(label)}">${rows.map((d) =>
-        `<option value="${esc(d.id)}"${d.available ? "" : " disabled"}>${esc(d.label)}${d.available ? "" : " (not available)"}</option>`).join("")}</optgroup>` : "";
+        `<option value="${esc(d.id)}"${d.available || d.can_explore ? "" : " disabled"}>${esc(d.label)}${d.available ? "" : d.can_explore ? " (estimates available)" : " (not available)"}</option>`).join("")}</optgroup>` : "";
     }).join("");
   select.value = state.shown;
   const chosen = list.find((d) => d.id === state.shown);
@@ -278,7 +282,7 @@ function renderDatasets() {
   // A menu cannot say why an entry is greyed out, so the reasons are listed beside it.
   const blocked = state.datasets.filter((d) => !d.available);
   $("datasetBlocked").hidden = !blocked.length;
-  $("datasetBlocked").innerHTML = `<summary>${blocked.length} ${blocked.length === 1 ? "dataset" : "datasets"} cannot be analyzed</summary>`
+  $("datasetBlocked").innerHTML = `<summary>${blocked.length} ${blocked.length === 1 ? "dataset" : "datasets"} unavailable with default grades</summary>`
     + `<ul>${blocked.map((d) => `<li><b>${esc(d.label)}</b>: ${esc(d.reason)}</li>`).join("")}</ul>`;
 }
 
@@ -307,7 +311,7 @@ function showAdvance(key) {
 }
 
 // The person chose a dataset: show its analysis made in advance, or run the analysis on it now.
-async function choose(id) {
+async function choose(id, includeEstimates = false) {
   const report = advance(id);
   if (report) {
     showAdvance(report.key);
@@ -315,7 +319,7 @@ async function choose(id) {
     return;
   }
   const chosen = state.datasets.find((d) => d.id === id);
-  const shown = live ? await live.run(id, chosen ? chosen.label : "") : false;
+  const shown = live ? await live.run(id, chosen ? chosen.label : "", includeEstimates) : false;
   // A run that failed or was stopped leaves the earlier dataset on screen: the menu must say so.
   if (!shown) renderDatasets();
   refreshDatasets();
@@ -336,6 +340,7 @@ async function init() {
       published: "Choose a dataset in the Dataset menu to run the analysis on it now.",
       onResult: (result, job) => { load(result, job); window.scrollTo({ top: 0 }); },
       onStop: renderDatasets,
+      onReset: () => { if (published) showAdvance(); else location.replace(location.pathname); },
     });
   }
   const [analysis, datasets] = await Promise.all([
@@ -358,7 +363,7 @@ async function init() {
     $("loadError").hidden = false;
     $("loadError").textContent = "Could not load the analyses made in advance. Refresh the page to try again; you can still choose a dataset to run the analysis on it now.";
   }
-  if (linked && !advance(linked)) choose(linked);
+  if (linked && !advance(linked)) choose(linked, new URLSearchParams(location.search).get("estimates") === "1");
   // Temporary runs come and go: read the list again when the person returns to this tab.
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshDatasets(); });
 }

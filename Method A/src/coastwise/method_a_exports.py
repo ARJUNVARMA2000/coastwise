@@ -18,7 +18,9 @@ WORKBOOK_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.she
 GRADE_NOTE = """grading_status in defects.csv says where each project grade comes from: mapped (the inspector's own
 severity code), graded (a registered rule with locally checked component/material evidence), estimated
 (the model's unverified judgement) or insufficient_evidence (no grade). Original report ratings remain
-separate. Grades are provisional, not engineering review."""
+separate. inspections.overall_condition describes the structure. analysis_grade is the default input
+for both analyses. See analysis_exclusion for omitted rows and manifest.grades for eligibility
+with and without model estimates. Grades are provisional and require review."""
 ONE_SHOT_README = """# Method A defect extraction
 
 Native PDF text → bounded chunks → one extraction-and-grade request per chunk → local checks.
@@ -42,9 +44,9 @@ Layout-aware PDF text → bounded chunks → one extraction-and-grade request pe
 Tables are rebuilt by cell position and read row by row with their headers; pages without a text
 layer are OCR'd (tesseract); X marks on pile rating forms are read from positions. A chunk that runs
 out of output is split, and table rows that no finding cites are checked once more. Photographs,
-drawings and handwriting are not interpreted, and low-confidence OCR pages are skipped. See
-manifest.csv and review.csv for coverage and limitations. Missing findings and uncertain grades
-never imply sound condition.
+drawings and handwriting are not interpreted. The manifest lists skipped OCR pages with reasons,
+failed requests, partial pages and pages outside the selection. Review also lists each OCR skip.
+Missing findings and uncertain grades never imply sound condition.
 
 Method B shares its table format with Method A. The version value method-a-one-shot-1 in these
 files names that shared format; the method column in manifest.csv names the method that ran.
@@ -52,15 +54,15 @@ files names that shared format; the method column in manifest.csv names the meth
 """ + GRADE_NOTE + "\n\n" + ONE_SHOT_README.rsplit("\n\n", 1)[1]
 METADATA_COLUMNS = ["origin", "dataset_version", "run_id"]
 EXTRA_COLUMNS = {
-    "defects": ["model_returned", "reasoning_effort"],
+    "defects": ["model_returned", "reasoning_effort", "analysis_grade", "analysis_exclusion"],
     "inspections": ["grading_status", "grading_version"],
-    "manifest": ["context_pdf_pages", "low_text_pdf_pages", "grading_status", "grading_version", "publication_warnings",
-                 "method", "processed_pages", "missed_pages", "partially_processed_pages", "model_returned", "reasoning_effort"],
+    "manifest": ["grades", "structure_ratings", "context_pdf_pages", "low_text_pdf_pages", "grading_status", "grading_version", "publication_warnings",
+                 "method", "ocr_skipped", "excluded_pages", "processed_pages", "missed_pages", "partially_processed_pages", "model_returned", "reasoning_effort"],
     "citations": ["source_sha256"],
 }
 WIDE = {"findings_text", "paragraph_text", "message", "measurements", "verified_quote",
         "assessment_rationale", "assessment_rule", "assessment_missing_information",
-        "rating_scale_definitions", "rating_scale_applicability"}
+        "rating_scale_definitions", "rating_scale_applicability", "ocr_skipped", "body_coverage_gaps"}
 
 
 def table_csv(tables: dict, name: str) -> str:

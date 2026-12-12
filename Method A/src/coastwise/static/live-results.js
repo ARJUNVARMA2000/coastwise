@@ -1,6 +1,6 @@
 /* Live results on the Model pages (Feature importance, Forecast).
    The person picks a dataset the site already holds in the page's Dataset menu: one of their temporary
-   Method B runs in this browser, a published Method B report or, on Feature importance, a saved report.
+   Method B runs in this browser, a published Method B report or a saved report.
    The server runs the page's analysis on it now (POST /api/analysis/<kind>), this script shows a loading
    wheel with the server's progress, and the page redraws itself with the result. Nothing is stored in the
    browser. The menu belongs to the page; this script holds the run, the wheel, the status bar and, on
@@ -42,6 +42,10 @@
       <div class="cw-live-bar">
         <div class="cw-live-text"><strong></strong><span></span><a class="cw-findings-link" hidden>View extracted findings</a></div>
       </div>
+      <div class="cw-grade-choice" hidden>
+        <div><strong></strong><p></p></div>
+        <button type="button"></button>
+      </div>
       <p class="cw-live-alert" role="alert" hidden></p>
       <div class="cw-live-overlay" role="status" aria-live="polite" hidden>
         <div class="cw-live-panel">
@@ -58,13 +62,41 @@
     const bar = q(".cw-live-bar"), heading = q(".cw-live-text strong"), sub = q(".cw-live-text span");
     const alertBox = q(".cw-live-alert"), overlay = q(".cw-live-overlay");
     const findings = q(".cw-findings-link"), reports = options.reports;
+    const choice = q(".cw-grade-choice"), modeButton = choice.querySelector("button");
     const pageTitle = document.title;
+    function gradeChoice(report, exploratory = false) {
+      choice.hidden = !report?.can_explore;
+      if (choice.hidden) return;
+      const g = report.grades;
+      const added = g.exploratory.graded - g.default.graded;
+      const label = added.toLocaleString() + (added === 1 ? " model estimate" : " model estimates");
+      choice.classList.toggle("is-exploratory", exploratory);
+      choice.querySelector("strong").textContent = exploratory
+        ? "Exploratory results · Includes " + label
+        : report.label + " · " + g.default.graded.toLocaleString() + " eligible without estimates";
+      choice.querySelector("p").textContent = (exploratory
+        ? "These grades include unverified predictions."
+        : "Add " + label + " for an exploratory run on " + g.exploratory.graded.toLocaleString() + " rows.")
+        + (kind === "forecast" ? " Estimated grades can change the forecast. Review the evidence before use."
+          : " The rankings may reflect how the model assigned grades.");
+      modeButton.textContent = !exploratory ? "Include model estimates"
+        : report.available ? "Use verified grades only" : "Return to published results";
+      modeButton.onclick = () => {
+        if (exploratory && !report.available) {
+          options.onReset();
+          history.replaceState(null, "", location.pathname);
+        } else {
+          return run(report.id, report.label, !exploratory);
+        }
+      };
+    }
     const modelLinks = document.querySelectorAll('.cw-nav a[href="/forecast/"], .cw-nav a[href="/feature-importance/"]');
     let datasets = [], waiting = 0, ticker = null;
     let active = null, expiryTimer = null, loadingDatasets = null;
 
     function findingsUrl(dataset) {
-      const id = dataset.slice(4); // The API identifies a temporary extraction as run:<id>.
+      const id = dataset.split(":")[1];
+      if (dataset.startsWith("saved:")) return "/extraction?" + new URLSearchParams({inspection: "report:" + id, run: id});
       return "/extraction?" + new URLSearchParams({ private: id, inspection: "report:" + id, run: id });
     }
     function reportDetails(report) {
@@ -92,7 +124,7 @@
       }
     }
     function reconcileReports() {
-      if (reports && active?.dataset.startsWith("run:") &&
+      if (active?.dataset.startsWith("run:") &&
           !datasets.some(d => d.id === active.dataset && d.expires_at * 1000 > Date.now())) {
         options.onReset();
         showPublished();
@@ -114,7 +146,11 @@
     }
 
     function showPublished(sentence) {
+      waiting++;
+      clearInterval(ticker);
+      overlay.hidden = true;
       active = null;
+      gradeChoice(null);
       document.title = pageTitle;
       findings.hidden = true;
       host.classList.remove("cw-showing-report");
@@ -127,13 +163,13 @@
     function showLive(job) {
       active = job;
       const temporary = job.dataset.startsWith("run:");
-      findings.hidden = !temporary;
-      if (temporary) findings.href = findingsUrl(job.dataset);
-      modelLinks.forEach(link => { link.search = temporary ? new URLSearchParams({dataset: job.dataset}).toString() : ""; });
+      findings.hidden = !temporary && !job.dataset.startsWith("saved:");
+      if (!findings.hidden) findings.href = findingsUrl(job.dataset);
+      modelLinks.forEach(link => { link.search = !findings.hidden ? new URLSearchParams({dataset: job.dataset}).toString() : ""; });
       document.title = `${job.label} · ${pageTitle}`;
       host.classList.toggle("cw-showing-report", temporary);
       bar.classList.add("is-live");
-      heading.textContent = job.label;
+      heading.textContent = job.label + (job.include_estimates ? " · Exploratory" : "");
       sub.textContent = temporary ? "Temporary report · Available in this browser session"
         : job.dataset.startsWith("saved:") ? "Live results · Saved report" : "Live results · Published dataset";
       renderReports();
@@ -148,8 +184,28 @@
       q(".cw-live-elapsed").textContent = `${Math.max(0, Math.round((performance.now() - started) / 1000))} s`;
     }
     // Resolves to true once this run's result is showing; false when it failed, was stopped or was overtaken.
-    async function run(id, label) {
+    async function run(id, label, includeEstimates = false) {
       const token = ++waiting, started = performance.now();
+      let report;
+      try {
+        if (!datasets.some(d => d.id === id)) await loadDatasets();
+        if (token !== waiting) return false;
+        report = datasets.find(d => d.id === id);
+        if (!report) throw new Error("This report is no longer available.");
+        includeEstimates = Boolean(includeEstimates && report.can_explore);
+        if (!includeEstimates && !report.available) {
+          if (active) {
+            options.onReset();
+            history.replaceState(null, "", location.pathname);
+          }
+          gradeChoice(report);
+          fail(report.label + " · " + report.reason + ". The results below still show " + heading.textContent + ".");
+          return false;
+        }
+      } catch (error) {
+        if (token === waiting) fail(error.message);
+        return false;
+      }
       alertBox.hidden = true;
       q(".cw-live-title").textContent = `Running the ${noun}…`;
       q(".cw-live-dataset").textContent = label || "";
@@ -159,7 +215,7 @@
       clearInterval(ticker);
       ticker = setInterval(() => progress(latest, started), 1000);
       try {
-        let job = await api(`/api/analysis/${kind}`, { dataset: id });
+        let job = await api(`/api/analysis/${kind}`, { dataset: id, include_estimates: includeEstimates });
         if (token !== waiting) return false;
         label = job.label;
         q(".cw-live-dataset").textContent = label;
@@ -175,10 +231,10 @@
         const shown = performance.now() - started;
         if (shown < MIN_VISIBLE_MS) await sleep(MIN_VISIBLE_MS - shown);
         if (token !== waiting) return false;
-        const report = datasets.find(d => d.id === id);
         if (report?.expires_at && report.expires_at * 1000 <= Date.now()) throw new Error("The temporary report expired.");
         options.onResult(job.result, job);
         showLive(job);
+        gradeChoice(report, job.include_estimates);
         history.replaceState(null, "", `?${new URLSearchParams({ dataset: id })}`);
         return true;
       } catch (error) {
@@ -203,7 +259,7 @@
     }
     return {
       run, showPublished,
-      datasets: async () => (await api(`/api/analysis/datasets?${new URLSearchParams({ kind })}`, null, true)).datasets,
+      datasets: async () => { await loadDatasets(true); return datasets; },
       clearAlert: () => { alertBox.hidden = true; },
     };
   }

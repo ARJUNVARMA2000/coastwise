@@ -64,6 +64,19 @@ def wait(client, identity):
     raise AssertionError('Fixture run did not finish')
 
 
+def wait_for_saved_run(client, run_id):
+    assert wait(client, run_id)["status"] == "complete"
+    # The worker updates the browser-visible status before the durable SQLite index.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        response = client.get("/api/my-runs")
+        assert response.status_code == 200, response.text
+        if any(r["id"] == run_id and r["status"] == "complete" for r in response.json()["runs"]):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"Completed run {run_id} did not reach the shared library")
+
+
 def snapshot(root):
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in root.rglob('*') if p.is_file()}
@@ -85,7 +98,7 @@ def test_team_temporary_extraction(private_app, monkeypatch, model, route, outco
             pdf = pdf.with_name("two-pages.pdf")
             doc.save(pdf)
     saved = start(client, upload(client, pdf, private=False))
-    assert wait(client, saved)["status"] == "complete"
+    wait_for_saved_run(client, saved)
     library = client.get("/api/extraction").json()
     collection = client.get("/api/extraction/download?format=json").json()
     before = snapshot(durable)
@@ -235,10 +248,20 @@ def test_private_results_evidence_exports_and_ownership(private_app):
         assert client.get(url).status_code == 404
 
 
-def test_private_copy_does_not_replace_saved_identical_pdf(private_app):
+@pytest.mark.parametrize("delay_index", [False, True])
+def test_private_copy_does_not_replace_saved_identical_pdf(private_app, monkeypatch, delay_index):
     client, _manager, durable, pdf = private_app
+    if delay_index:
+        save_index = web.bulk.save_index
+
+        def delayed_save(job):
+            if job["status"] == "complete":
+                time.sleep(0.075)
+            return save_index(job)
+
+        monkeypatch.setattr(web.bulk, "save_index", delayed_save)
     saved = start(client, upload(client, pdf, private=False))
-    assert wait(client, saved)['status'] == 'complete'
+    wait_for_saved_run(client, saved)
     before = snapshot(durable)
     private = start(client, upload(client, pdf))
     assert wait(client, private)['status'] == 'complete'
@@ -278,13 +301,17 @@ def test_abandoned_preview_failed_and_expired_runs_are_cleaned(private_app, monk
 
 def test_delete_during_processing_defers_file_removal(private_app, monkeypatch):
     client, manager, _durable, pdf = private_app
-    entered, resume = threading.Event(), threading.Event()
+    entered, resume, cancelled = threading.Event(), threading.Event(), threading.Event()
 
     class PausedModel(OneShotModel):
         async def call(self, *args, **kwargs):
             entered.set()
-            while not resume.is_set():
-                await asyncio.sleep(.01)
+            try:
+                while not resume.is_set():
+                    await asyncio.sleep(.01)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
             return await super().call(*args, **kwargs)
 
     monkeypatch.setattr(method_a_one_shot, 'make_client', lambda *args: PausedModel())
@@ -295,10 +322,15 @@ def test_delete_during_processing_defers_file_removal(private_app, monkeypatch):
         manager.entries[run].expires_at = 0
         manager.sweep()
         assert path.exists() and client.get(f'/api/runs/{run}').status_code == 200
-        response = client.delete(f'/api/runs/{run}', headers=HEADERS)
-        assert response.json() == {'deleted': True, 'cleanup_pending': True}
-        assert client.get(f'/api/runs/{run}').status_code == 404
-        assert path.exists()
+        # An open download must be allowed to finish even as the model is cancelled.
+        manager.acquire(run, client.cookies.get(incognito.COOKIE))
+        try:
+            response = client.delete(f'/api/runs/{run}', headers=HEADERS)
+            assert response.json() == {'deleted': True, 'cleanup_pending': True}
+            assert client.get(f'/api/runs/{run}').status_code == 404
+            assert cancelled.wait(2) and path.exists()
+        finally:
+            manager.release(run)
     finally:
         resume.set()
     for _ in range(200):

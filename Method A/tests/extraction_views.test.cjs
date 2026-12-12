@@ -3,16 +3,17 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function view() {
+function view(search = '?inspection=report') {
   const elements = new Map();
   const context = vm.createContext({
-    URLSearchParams, location: {search: '?inspection=report'},
+    URL, URLSearchParams, location: {search, href: 'https://example.test/extraction' + search},
     document: {
       getElementById(id) {
         if (!elements.has(id)) elements.set(id, {value: '', addEventListener() {}});
         return elements.get(id);
       },
       addEventListener() {},
+      querySelector() { return {}; },
     },
     window: {addEventListener() {}},
     // Leave the page's startup request pending; no network or application bootstrap.
@@ -115,4 +116,53 @@ test('raw wording, measurement and evidence links survive consolidation and exac
   assert.match(html, /2 mm/);
   assert.equal(run(`defectTable(defects, observations, measurements,
     d => Object.values(d).join(' ').toLowerCase().includes('north edge')).rows[0].defect_id`), 'd1');
+});
+
+test('the results distinguish a structure rating from defect grades and link to the appropriate mode', () => {
+  const run = view();
+  const html = run(`gradingSummary({inspection_ids: ['source1']}, {
+    run_id: 'w1', structure_ratings: [{condition: 'Critical', page: 5, paragraph: 1}],
+    grades: {total: 161, mapped: 0, graded: 0, estimated: 112, ungraded: 49,
+      default: {graded: 0, excluded: {'unverified model estimate': 112, 'unknown <tag>': 49},
+                forecast: 'unavailable', 'feature-importance': 'unavailable'},
+      exploratory: {graded: 112, forecast: '', 'feature-importance': 'only one severity'}}
+  })`);
+  assert.match(html, /Structure rating · Critical/);
+  assert.match(html, /data-row="source1" data-field="overall_condition" data-page="5"/);
+  assert.match(html, /0 of 161 rows eligible without model estimates/);
+  assert.match(html, /112 unverified model estimate/);
+  assert.match(html, /unknown &lt;tag&gt;/);
+  assert.match(html, /href="\/forecast\/\?dataset=saved%3Aw1&amp;estimates=1">Forecast · Run with estimates/);
+  assert.doesNotMatch(html, /href="\/feature-importance/);
+  assert.doesNotMatch(html, /include_estimates/);
+});
+
+test('coverage identifies skipped, partial, failed and excluded pages with escaped reasons', () => {
+  const run = view();
+  const html = run(`coverageNotice({coverage:'partial', pdf_pages:8, pdf_available:true}, {
+    selected_pdf_pages:[1,2,3,4,5,6], processed_pages:[1,2], missed_pages:[3,4,5,6],
+    ocr_skipped:[{page:3, reason:'low OCR confidence'}], low_text_pdf_pages:[3,4],
+    partially_processed_pages:[5], body_coverage_gaps:[{pages:[6], message:'HTTP 429 <unsafe>'}],
+    excluded_pages:[7,8]})`);
+  assert.match(html, /Partial extraction/);
+  assert.match(html, /OCR skipped · low OCR confidence · PDF pages 3/);
+  assert.match(html, /Low or no readable text · PDF pages 4/);
+  assert.match(html, /Partially processed · PDF pages 5/);
+  assert.match(html, /Extraction failed · HTTP 429 &lt;unsafe&gt; · PDF pages 6/);
+  assert.match(html, /Outside your selection · PDF pages 7.*8/);
+  assert.doesNotMatch(html, /<unsafe>/);
+  const sample = run('coverageNotice({coverage:"sample_complete",pdf_pages:2}, {selected_pdf_pages:[1],excluded_pages:[2]})');
+  assert.match(sample, /Selected pages only/);
+  assert.doesNotMatch(sample, /Partial extraction/);
+});
+
+test('an expired temporary report clears its timing record and returns to upload', async () => {
+  const run = view('?private=expired');
+  run(`let removed, destination;
+      globalThis.sessionStorage = {removeItem(key) { removed = key; }};
+      location.replace = href => {destination = href;};
+      globalThis.fetch = async () => ({ok:false, status:404, json:async () => ({detail:'Private run unavailable or expired'})});`);
+  await assert.rejects(run("getJson('/api/extraction')"), /no longer available/);
+  assert.equal(run('removed'), 'coastwise-method-a-expired');
+  assert.equal(run('destination'), '/?new=1&missing=1');
 });

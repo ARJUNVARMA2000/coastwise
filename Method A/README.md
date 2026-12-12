@@ -2,7 +2,15 @@
 
 Two PDF readers share this app and its output tables: Method A (native text, used by earlier saved reports) and Method B (layout-aware with OCR, used by every new upload). Each run's `manifest.csv` names its method. The value `method-a-one-shot-1` names the shared table format. A preview or a run that extracts nothing produces no result tables.
 
-Extract concise, source-linked findings from native-text PDF inspection reports.
+## Temporary runs and partial results
+
+Open **My Runs** in the browser that uploaded the file. **Cancel and delete** stops a temporary extraction and removes its files after open downloads finish. **Delete** removes a finished temporary run. A request already sent to the provider may still be billed. Saved reports stay in the team library. If a temporary link expires or the server restarts, upload the PDF again.
+
+The results page and the Excel, CSV and JSON manifests identify skipped scans, low-text pages, failed requests and pages outside your selection. Page numbers count from the first PDF page. Review the listed pages in the source before relying on a partial result.
+
+An HTTP 429 on a model request allows up to two retries for that chunk within the existing time, cost and request limits. The app respects the provider’s wait time or uses a short increasing delay. It does not repeat a request after a connection failure or a billing error.
+
+## Saved Method A reports
 
 **PDF native text → bounded chunks → one extraction-and-grade call per chunk → local validation → defect tables, PDF evidence and exports.**
 
@@ -31,14 +39,18 @@ Both Model pages open on the published results and can run their analysis now on
 
 Both pages have the same heading: the title on the left and a **Dataset** menu on the right, with a line about the chosen dataset under it. A dataset is greyed out, with the reason listed under the menu, when the analysis cannot run on it.
 
-- **Feature importance** lists the browser's own temporary Method B runs (complete or partial, until they expire), the published Method B datasets, and the saved reports that the Method A page lists. The published datasets analyzed in advance (Alameda and Berkeley) open at once; choosing any other dataset runs the analysis on it. A saved report needs 30 defect rows with a severity grade and more than one severity.
-- **Forecast** lists the browser's own temporary Method B runs, the three structures forecast in advance (Southwest Brooklyn MTS from its saved Method A history, Alameda and Berkeley from their Method B rows) and the published Method B datasets. A structure forecast in advance opens at once; choosing a temporary run forecasts it now. The menu replaces the earlier Structure menu and run button. Saved reports are not listed. Under the status bar the page still lists the person's temporary reports, each with a link to its extracted findings.
+Both pages list your temporary runs, saved reports and published Method B datasets. Precomputed results still open immediately.
+
+- **Forecast** needs at least one eligible current defect. Rates for a single inspection come from the existing training pairs.
+- **Feature importance** needs at least 30 eligible rows, at least two grades, multiple element groups and a feature with at least ten observations and more than one value.
+- **Run with estimates** appears when verified grades alone cannot support an analysis but the existing estimates make it possible. For an eligible report you can also choose **Include model estimates**. These runs are marked exploratory. Neither option makes another model call.
 
 The analyses are the published ones: `coastwise.forecasting` and `coastwise.defect_importance` hold the code, and `scripts/build_forecast.py` and `scripts/analyze_defect_importance.py` call the same modules to rebuild the published files. Each live run is a short-lived child process (`python -m coastwise.live_analysis <kind>`), at most two at a time, stopped after four minutes. A result is kept in memory only. A temporary run's result is tied to the browser that owns the run and is dropped when the run is deleted or expires; the result for a published dataset or a saved report is shared, like the dataset, and is dropped after an hour. Nothing is written to the library and no model is called.
 
 What a live run can and cannot say:
 
-- **Grade.** A row's grade is the inspector's code when the row carries one, otherwise the verified project grade. Unverified model estimates are not used. Rows with neither, and rows marked historical, repaired or proposed, are left out and counted on the page.
+- **Grades** come from a source-backed inspector code or a verified rule. A bare S needs a legend confirming Severe. The marked form box or table rating cell takes precedence over other codes in the row. Historical, repaired and proposed work stays excluded in both modes. The original defect rating can be NR even when there is a project grade. Structure ratings appear separately with their source pages.
+- **Downloads** include the default grade and exclusion reason in `analysis_grade` and `analysis_exclusion`. The manifest shows counts for both modes. Unverified estimates are provisional and can bias feature rankings and forecasts. Review the source before using them.
 - **Forecast.** One upload is one inspection, so nothing links it to an earlier one. The rates fitted on `static/forecast/training_pairs.csv` are applied unchanged, as for Alameda and Berkeley. The page opens the result with a warning block saying so: the forecast uses deterioration rates learned from other structures, and the structure needs a second inspection from a different point in time for more accurate results. It also shows 0 linked tracks. Uploads are not linked to each other or to saved reports, so a second upload of the same structure is forecast on its own and carries the same warning. An inspection year missing from the report is taken as the current year and noted.
 - **Feature importance.** Needs at least 30 graded rows, more than one severity and more than one bent or element; otherwise the page says why there is no result. Live runs use 30 resamples instead of the 200 behind the published reports, so intervals and rank stability are rougher; the page states this.
 - **DSNY** is listed but not available: it is a multi-year series and these analyses read one inspection per report.
@@ -58,13 +70,11 @@ Each cell is a button to the page that shows that part of the run:
 | Method | The Method A or Method B page |
 | Feature importance, Forecast | That analysis for the run: **Run now** before it has been run, **View results** with a one-line summary once it has, **Try again** with the reason when it gave no result |
 
-A temporary run offers both analyses. A saved library run offers Feature importance when enough of its rows carry a severity grade (the same rule as the Dataset menu on that page) and says why otherwise; the forecast does not run on saved reports. Nothing is recorded for this list: a temporary run leaves it when the run expires (one hour after processing) or is deleted, and after a server restart only the library rows remain.
+Temporary runs and saved reports show grade counts and eligibility for both analyses. **Run with estimates** opens an exploratory result directly. Nothing is recorded for this list: a temporary run leaves it when the run expires (one hour after processing) or is deleted, and after a server restart only the library rows remain.
 
 ## Method B and Answer key pages
 
-`/method-b/` shows Method B rows for Alameda, Berkeley and DSNY North Fender 2020–2025, with a page-level comparison against Method A. `/answer-key/` lists the labelling rules, three open questions for Mira and the 20 spot-checked rows (Alameda, Berkeley). Both are static pages; their `data.json` files and crop images are generated by `dashboard/build_coastwise_pages.py` in the shared capstone repo. DSNY rows are still being checked, and its Method A numbers come from the 11 November run until 2020–2025 is rerun.
-
-The current Method A library is separate from these static snapshots. This release preserves the team pages unchanged; their data is maintained by the team.
+The Method B page shows 4,628 reference rows for Alameda, Berkeley and the six DSNY North Fender inspections. The Answer key page shows the labeling rules and 20 original sample records with PDF excerpts. Corrections and splits leave 21 checked Alameda and Berkeley rows. DSNY contributes another 30 checked rows. The remaining rows are drafts. The separate saved library contains the model outputs used for comparison.
 
 ## Temporary runs and the team library
 
@@ -74,14 +84,17 @@ Temporary uploads use Method B and belong to the uploading browser session. Resu
 
 The results show which pages were processed and which model the provider returned. **No pages were extracted** means that no selected page completed extraction. The failed run shows the known cause and has no findings downloads. **No findings found** includes the processed page count. Partial results identify coverage gaps.
 
-On the single-process Railway service, configure `MIRA_PILOT_OPENROUTER_API_KEY` with the existing dedicated OpenRouter key limited to $25 total with no reset. Both temporary model choices share this key, a $5 per-report cap, 48,000 characters per input chunk and up to 48,000 output tokens per call. The server requires high reasoning on initial and follow-up calls. A missing or exhausted pilot key surfaces an error. Existing private-only credentials continue to work. Temporary reports use local session storage and require filesystem hosting. Report text goes to the selected provider during extraction.
+Set `MIRA_PILOT_OPENROUTER_API_KEY` for temporary runs and `OPENROUTER_API_KEY` for saved extractions. The [setup guide](../Coastwise-Setup.md) covers the two upload paths and storage settings.
 
 ## Run locally
 
+Start in a fresh checkout with Tesseract and English data installed. Read the [setup guide](../Coastwise-Setup.md) before installing into an existing data directory.
+
 ```sh
-uv sync --frozen
-COASTWISE_DATA_DIR=.local/runs uv run python -m coastwise.method_a_release --data-root .local/runs
-uv run coastwise serve --host 127.0.0.1 --port 8765
+uv sync --frozen --python 3.12
+cp -n .env.example .env
+uv run --frozen python -m coastwise.method_a_release --data-root .local/runs
+uv run --frozen coastwise serve --host 127.0.0.1 --port 8765
 ```
 
 The saved showcase opens without model calls. The DSNY 2020–2025 high-reasoning runs use DeepSeek V4.1 Flash 1017 through DeepInfra, initially 24,000 native characters per chunk, up to 1,500 adjacent-context characters per side and at most four concurrent requests globally. Seventeen accepted chunks are reused; failed ranges are completed as 6,000-character and 2,000-character recovery chunks with no elapsed-time cutoff. The same $30 ledger retains initial billed/unknown charges and recovery usage.

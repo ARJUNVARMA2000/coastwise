@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass
@@ -24,11 +25,13 @@ from . import method_a_rules as rules
 from .baseline import ASSETS, digest, save_json
 from .config import DEFAULT_EXTRACTION_CHUNK_CHARS, server_key
 from .defects import array, enum, obj
-from .live_analysis import code_grade
+from .analysis_rows import code_grade
+from .live_analysis import grade_summary
 from .models import FLASH, OPUS
 from .provider import ModelError, OpenRouter, parse_completion
 
 VERSION = "method-a-one-shot-1"
+_LAYOUT_READER = threading.Lock()  # One memory-heavy PDF read per server. Model calls can overlap.
 HIGH_REASONING_OUTPUT_TOKENS = 48000
 LABELS = {1: "Minor", 2: "Moderate", 3: "Advanced", 4: "Severe"}
 TEXT = {"type": "string"}
@@ -82,7 +85,7 @@ class OneShotConfig:
 
 def make_client(config: OneShotConfig, key: str | None = None) -> OpenRouter:
     client = OpenRouter(server_key() if key is None else key, config.model, config.provider, config.max_usd,
-                        config.max_output_tokens, max_total_tokens=10_000_000, max_attempts=1,
+                        config.max_output_tokens, max_total_tokens=10_000_000, max_attempts=3,
                         timeout_seconds=600 if config.reasoning_effort == "high" else 180, capture_responses=True)
     client.reasoning_effort = config.reasoning_effort
     return client
@@ -160,7 +163,9 @@ def system_prompt() -> str:
         "physical member/section; material evidence must describe that same member, never an adjacent object. "
         "Each defect references one context and its supporting evidence; retain concise finding, location, "
         "original report rating AND its original scale at defect scope, with original measurement values/units. "
-        "Use empty strings for absent source fields; do not infer ratings from parent condition or project grade. "
+        "Only set rating for a rating explicitly attached to this defect. Quote the rating and its member "
+        "together in evidence. Quote any rating legend in context evidence. Keep report, structure and "
+        "section ratings out of defect fields. Use empty strings for absent ratings and scales. "
         "Measurements must cite their own value/unit and correct member, never a nearby row. Give EVERY damage "
         "finding a grade: 1 Minor, 2 Moderate, 3 Advanced or 4 Severe, judged from the element thresholds and "
         "system indicators in the rubric below. When a registered rule applies, also give its rule_id and "
@@ -450,6 +455,105 @@ async def method_b_followups(extract, followups, entries, pages, selected, next_
     await drain()
 
 
+# Keep explicit structure-level statements independent of the model's defect list.
+_CONDITION = r'(?P<condition>very poor|very good|critical|serious|poor|fair|satisfactory|good|excellent|failed|[0-9])\b'
+_STRUCTURE_RATINGS = [
+    re.compile(r'\b(?:overall (?:structural |structure )?(?:condition(?: rating)?|rating)|'
+               r'(?:condition|rating) of (?:the |this )?structure|(?:the |this )structure is (?:rated|in))'
+               r'\s*(?:(?:is|was|of)\s+|[:=–-]\s*)?(?:an? )?["“\x27]?' + _CONDITION, re.I),
+    re.compile(r'\b(?:indicate[s]?|assigned|given|has)\s+(?:an?\s+)?["“\x27]?' + _CONDITION +
+               r'["”\x27]?\s+(?:condition|rating)\s+for (?:this|the|the entire) structure\b', re.I),
+]
+_PARENT_RATING = re.compile(r"\b(?:overall|structure|section|report|system|area)\s+(?:condition|rating|severity)"
+                            r"|\b(?:condition|rating) (?:for|of) (?:this|the) (?:structure|section|system)\b", re.I)
+
+
+def structure_ratings(pages: list[dict]) -> list[dict]:
+    """Scan selected source paragraphs for explicit ratings, retaining their exact PDF locations."""
+    ratings = []
+    for page in pages:
+        for para in page["paragraphs"]:
+            for pattern in _STRUCTURE_RATINGS:
+                for match in pattern.finditer(para["text"]):
+                    prefix = para["text"][:match.start()]
+                    if re.search(r"\b(?:not|would|could|may|might|previously)\s*$", prefix, re.I):
+                        continue
+                    ratings.append({"condition": match["condition"], "page": page["page"], "paragraph": para["n"],
+                                    "quote": match[0], "paragraph_text": para["text"], "bbox": para.get("bbox", []),
+                                    "origin": para.get("origin", "native_text")})
+    return ratings
+
+
+def _layout_rating(e: dict, member: str) -> str:
+    """A form prints every possible code in its legend. Read only the actual mark or rating cell."""
+    text = normalized(e["paragraph_text"])
+    if (not e["verified"] or not e.get("primary", True) or not _owns(member, text)):
+        return ""
+    if e.get("origin") == "form_mark":
+        mark = re.search(r"Bent ([\d.]+), Pile ([A-Z]): X marked under (MN|MD|MJ|SV) \(form codes", text)
+        if mark and re.search(rf"\bbent\s*{re.escape(mark[1])}\b", member, re.I) and re.search(
+                rf"\b(?:row|pile)\s*{mark[2]}\b", member, re.I):
+            return mark[3]
+    if e.get("origin") == "table_row":
+        pile = re.search(r"\bPILE:\s*([^;]+)", text, re.I)
+        if pile and not re.search(r"(?<![\w.-])" + re.escape(pile[1].strip()) + r"(?![\w.-])", member, re.I):
+            return ""
+        cells = re.findall(r"(?:\] |;\s*)(?:rating|severity|damage rating):\s*((?:MN|MD|MJ|SV|S)(?:\s*\([A-Za-z]+\))?)\s*(?=;|$)", text, re.I)
+        if len(cells) == 1:
+            return cells[0]
+    return ""
+
+
+def _rating_refs(raw: dict, context: dict, evidence: dict) -> tuple[str, list, list, bool]:
+    """A finding citation alone is never a rating citation."""
+    rating = raw["rating"].strip()
+    scale = raw["rating_scale"].strip()
+    refs, parent = [], False
+    layout = {}
+    for key in raw["evidence"]:
+        e = evidence.get(key)
+        if e and e.get("origin") in {"table_row", "form_mark"}:
+            code = _layout_rating(e, context["component"])
+            if code:
+                layout[key] = code
+    for key in raw["evidence"]:
+        e = evidence.get(key)
+        if not e or not e["verified"] or not e.get("primary", True) or not quote_in(rating, e["quote"]):
+            continue
+        sentence = _sentence(e)
+        if _PARENT_RATING.search(sentence) or any(p.search(sentence) for p in _STRUCTURE_RATINGS):
+            parent = True
+            continue
+        if e.get("origin") in {"table_row", "form_mark"}:
+            continue
+        # Older native tables put each cell on its own line. Check the quoted row, not adjacent rows.
+        pile = re.match(r"(\d+(?:\.\d+)?-[A-Z](?:\.\d+)?)\s*(?:BAT\s*)?\n(?:\s*\d+\s*\n)?\s*(MN|MD|MJ|SV)\s*(?:\n|$)",
+                        e["quote"].strip())
+        if pile:
+            member = context["component"] + " " + raw["location"]
+            if pile[2] == rating and re.search(r"(?<![\w.-])" + re.escape(pile[1]) + r"(?![\w.-])", member, re.I):
+                refs.append(key)
+            continue
+        codes = set(re.findall(r"\b(?:MN|MD|MJ|SV|S)\b", e["quote"]))
+        if len(codes) > 1 or re.search(r"\b(?:MN|MJ) RND\b", e["quote"]):
+            continue
+        if _owns(context["component"], sentence):
+            refs.append(key)
+    scale_refs = [key for key in [*raw["evidence"], *context["evidence"]]
+                  if key in evidence and evidence[key]["verified"] and quote_in(scale, evidence[key]["quote"])]
+    if len(set(layout.values())) == 1:
+        # Cite the whole verified row so the value remains visible even when the model quoted a fragment.
+        refs = []
+        rating = next(iter(layout.values()))
+        for key in layout:
+            ref = "rating-" + key
+            evidence[ref] = {**evidence[key], "id": ref, "quote": evidence[key]["paragraph_text"].strip()}
+            refs.append(ref)
+    elif layout:
+        refs = []  # conflicting marks require manual review
+    return rating, refs, scale_refs, parent and not refs
+
+
 def merge_chunks(entries: list[dict], pages: list[dict]) -> dict:
     """Merge exact same-scope repeats; uncertain identity stays as distinct records."""
     evidence, contexts, defects, limitations = {}, {}, [], []
@@ -519,7 +623,7 @@ def merge_chunks(entries: list[dict], pages: list[dict]) -> dict:
 
 
 async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotConfig, *, client=None,
-                     preview=False, progress=None, max_runtime_seconds=1200, source_name=None, body_pages=None) -> dict:
+                     preview=False, progress=None, max_runtime_seconds=1200, source_name=None, body_pages=None, cancelled=None) -> dict:
     started = time.monotonic()
     deadline = started + max_runtime_seconds
     if (output / "result.json").exists() or (output / "input.json").exists():
@@ -536,7 +640,25 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
         if not selected <= all_pages:
             raise ValueError("Selected pages are outside this PDF")
         # Method B's OCR and table rebuilding are slow; do them only for the pages that will be read.
-        pages, layout_stats = method_b_layout.layout_pages(pdf, None if selected == all_pages else selected)
+        def check():
+            if cancelled and cancelled():
+                raise asyncio.CancelledError
+            if time.monotonic() >= deadline:
+                raise TimeoutError("PDF reading exceeded the run time limit.")
+
+        if _LAYOUT_READER.locked():
+            progress(stage="Waiting for the PDF reader")
+        while not _LAYOUT_READER.acquire(blocking=False):
+            check()
+            await asyncio.sleep(0.1)
+        try:
+            check()
+            progress(stage="Reading PDF pages and checking OCR")
+            pages, layout_stats = method_b_layout.layout_pages(
+                pdf, None if selected == all_pages else selected, check=check)
+            check()
+        finally:
+            _LAYOUT_READER.release()
     else:
         pages = native_pages(pdf)
         page_count = len(pages)
@@ -590,8 +712,8 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
                 if remaining <= 0:
                     raise TimeoutError("Runtime limit reached before dispatch")
                 client.stage = f"method_a_chunk_{index + 1}"
-                # Direct call: deliberately no retry wrapper, tool loop or subsequent grade pass.
-                message = await asyncio.wait_for(client.call(messages, schema=SCHEMA), timeout=remaining)
+                async with asyncio.timeout(remaining):
+                    message = await client.call(messages, schema=SCHEMA)
                 entry["raw_message"] = message
                 payload = parse_completion(message)
                 errors = list(Draft202012Validator(SCHEMA).iter_errors(payload))
@@ -617,8 +739,11 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
 
     try:
         if client:
-            if getattr(client, "max_attempts", 1) != 1:
-                raise ValueError("Method A requires provider max_attempts=1")
+            if hasattr(client, "request_limit"):
+                client.request_limit = request_cap
+                client.deadline = deadline
+                client.on_rate_limit = lambda attempt: progress(
+                    stage=f"Provider rate limit · waiting for attempt {attempt} of {client.max_attempts}")
             if check_key := getattr(client, "check_key", None):
                 await asyncio.wait_for(check_key(), timeout=max(0.001, deadline - time.monotonic()))
             await asyncio.wait_for(client.preflight(), timeout=max(0.001, deadline - time.monotonic()))
@@ -642,6 +767,8 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
                      "message": "Request or runtime limit reached before the follow-up could run."}
                     for c in followups)
     combined = merge_chunks(entries, pages)
+    if not preview:
+        combined["structure_ratings"] = structure_ratings([p for p in pages if p["page"] in selected])
     dropped_no_damage = 0
     if config.reader == "layout":
         combined["limitations"] = [method_b_layout.LIMITATION if x == LAYOUT_LIMIT else x
@@ -658,7 +785,9 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
     expected = Counter(u["page"] for c in chunks for u in c["primary"])
     validated = Counter(u["page"] for e in entries if e["payload"] is not None
                         and not e["chunk"].get("retry_of_uncited_rows") for u in e["chunk"]["primary"])
-    processed = {p for p, count in validated.items() if count == expected[p]}
+    ocr_skipped = (layout_stats or {}).get("ocr_skipped", [])
+    skipped_scans = {item["page"] for item in ocr_skipped}
+    processed = {p for p, count in validated.items() if count == expected[p]} - skipped_scans
     missed = selected - processed
     complete = bool(processed) and not missed and not failures and not low_text
     status = "preview" if preview else "complete" if complete else "partial" if processed else "failed"
@@ -668,6 +797,7 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
     billed = sum(float(c) for c in costs if c is not None) if costs and all(c is not None for c in costs) else (0.0 if not logs else None)
     metrics = {"model": config.model, "model_returned": returned_models, "reasoning_effort": config.reasoning_effort,
                "requests": len(logs), "request_count": len(logs),
+               "rate_limits": sum(e.get("http_status") == 429 for e in logs),
                "chunks_total": len(entries), "chunks_valid": valid, "dropped_no_damage_records": dropped_no_damage, "runtime_seconds": round(time.monotonic() - started, 3),
                "billed_usd": billed, "known_billed_usd": sum(float(c) for c in costs if c is not None),
                "cost_unknown": any(c is None for c in costs), "reserved_usd": getattr(client, "reserved", 0) if client else 0,
@@ -683,6 +813,7 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
               "document_kind": "inspection_report", "context_pages": [], "failures": failures,
               "coverage": {"pdf_pages": page_count, "selected_pdf_pages": sorted(selected) if selected != all_pages else [],
                            "processed_pages": sorted(processed), "missed_pages": sorted(missed),
+                           "ocr_skipped": ocr_skipped, "excluded_pages": sorted(all_pages - selected),
                            "partially_processed_pages": sorted(validated.keys() - processed),
                            "complete": complete, "failed_pages": failed_pages, "low_text_pages": low_text,
                            "chunks_skipped": skipped}, "metrics": metrics}
@@ -705,7 +836,7 @@ async def run_report(pdf: Path, source_id: str, output: Path, config: OneShotCon
     return result
 
 
-def _row_grade_fields(raw: dict) -> dict:
+def _row_grade_fields(raw: dict, rating_verified: bool, scale_verified: bool) -> dict:
     """The grade a defect row shows and where it comes from.
 
     The inspector's own severity code comes first, then a grade that passed the local checks, then the
@@ -715,7 +846,8 @@ def _row_grade_fields(raw: dict) -> dict:
     proposed = raw.get("grade") if raw.get("grade") in LABELS else None
     reason = (raw.get("reason") or "").strip()
     rule_id, ambiguity, missing = "", "", ""
-    coded, code = code_grade(raw["rating"])
+    scale = raw["rating_scale"] if scale_verified else ""
+    coded, code = code_grade(raw["rating"], scale) if rating_verified else (None, "")
     if coded:
         grade, status, basis, confidence = coded, "mapped", "direct_scale_mapping", "provisional"
         rationale = f"From the inspector's own severity code {code}."
@@ -747,8 +879,13 @@ def to_tables(result: dict) -> dict:
     source, sha = result["source_filename"], result["input_sha256"]
     year = re.search(r"\b(?:19|20)\d{2}\b", source)
     year = year[0] if year else ""
+    coverage_info = result["coverage"]
+    selected = set(coverage_info["selected_pdf_pages"])
+    skipped_ocr = coverage_info.get("ocr_skipped", result.get("layout", {}).get("ocr_skipped", []))
     coverage = result["status"]
-    if result["coverage"]["selected_pdf_pages"] and result["status"] == "complete":
+    if coverage == "complete" and skipped_ocr:
+        coverage = "partial"
+    elif coverage == "complete" and selected:
         coverage = "sample_complete"
     structures, observations, inspection_ids = {}, {}, {}
 
@@ -800,19 +937,32 @@ def to_tables(result: dict) -> dict:
         structures[sid] = {"structure_id": sid, "name": source, "name_as_written": "NR", "registry_status": "unresolved",
                            "first_source_file": source}
         inspection_ids[sid] = f"inspection-{sha[:12]}"
+    overall_refs = []
+    for index, rating in enumerate(result.get("structure_ratings", [])):
+        ref = f"overall-{index + 1}"
+        evidence[ref] = {**rating, "verified": True, "tag": f'p{rating["page"]}.{rating["paragraph"]}'}
+        overall_refs.append(ref)
+    conditions = {evidence[r]["condition"].lower() for r in overall_refs}
+    assign_overall = len(conditions) == 1 and len(structures) == 1
+    if overall_refs and not assign_overall:
+        tables["review"].append({"source_file": source, "table": "manifest", "row_id": source,
+                                 "field": "overall_condition", "code": "review_structure_scope",
+                                 "message": "Multiple ratings or structures. Check the structure rating sources."})
     for raw in result["defects"]:
         obs = observations[raw["context"]]
         context = contexts[raw["context"]]
         identity = raw["id"]
         assessment = raw["assessment"]
         refs = list(dict.fromkeys([*raw["evidence"], *assessment["evidence"]]))
-        rating_verified = bool(raw["rating"]) and any(
-            r in evidence and evidence[r]["verified"] and quote_in(raw["rating"], evidence[r]["quote"])
-            for r in raw["evidence"])
-        scale_verified = bool(raw["rating_scale"]) and any(
-            r in evidence and evidence[r]["verified"] and quote_in(raw["rating_scale"], evidence[r]["quote"])
-            for r in [*raw["evidence"], *context["evidence"]])
+        rating, rating_refs, scale_refs, parent = _rating_refs(raw, context, evidence)
+        if rating != raw["rating"]:
+            raw = {**raw, "rating": rating}
+        if parent:
+            scale_refs = []
+        rating_verified, scale_verified = bool(rating_refs), bool(scale_refs)
         grade_ids = cites("defects", identity, "findings_text", refs, raw["finding"])
+        rating_ids = cites("defects", identity, "severity", rating_refs, raw["rating"])
+        scale_ids = cites("defects", identity, "severity_scale", scale_refs, raw["rating_scale"])
         measurement_text = []
         for index, m in enumerate(raw["measurements"], start=1):
             mid = f"{identity}-m{index}"
@@ -825,10 +975,17 @@ def to_tables(result: dict) -> dict:
             cites("measurements", mid, "value", m["evidence"], m["value"])
             cites("measurements", mid, "unit", m["evidence"], m["unit"])
             measurement_text.append(f'{m["property"]}: {m["value"]} {m["unit"]}'.strip())
-        graded = _row_grade_fields(raw)
+        graded = _row_grade_fields(raw, rating_verified, scale_verified)
+        if graded["grading_status"] == "mapped":
+            grade_ids = rating_ids + scale_ids
+        if rating_verified and raw["rating"].strip().upper() == "S" and graded["grading_status"] != "mapped":
+            tables["review"].append({"source_file": source, "table": "defects", "row_id": identity,
+                                     "field": "severity", "code": "ambiguous_code",
+                                     "message": "Check the report legend before interpreting S as Severe."})
         row = {"defect_id": identity, "obs_id": obs["obs_id"], "inspection_id": obs["inspection_id"],
             "component_id": obs["component_id"], "defect_category": raw["category"], "defect_type": raw["kind"] or "NR",
-            "severity": raw["rating"] or "NR", "severity_scale": raw["rating_scale"] or "NR", "location": raw["location"] or "NR",
+            "severity": "NR" if parent else raw["rating"] or "NR",
+            "severity_scale": "NR" if parent else raw["rating_scale"] or "NR", "location": raw["location"] or "NR",
             "findings_text": raw["finding"] or "NR", "quantity": "NR", "temporal_status": raw["temporal_status"],
             "rating_scope": "defect", "rating_scale_status": "reported" if scale_verified else "unknown",
             "rating_association": "verified" if rating_verified else "unresolved", "material": context["material"] or "NR", "material_grade": "NR",
@@ -838,7 +995,9 @@ def to_tables(result: dict) -> dict:
             "grading_model": result["config"]["model"], "grading_version": VERSION, **model_details,
             "grading_prompt_sha256": result["prompt_sha256"], "grading_rubric_sha256": digest((ASSETS / "rubric.txt").read_bytes()),
             "grading_rules_sha256": digest(json.dumps(rules.RULES, sort_keys=True)), "grading_input_sha256": sha}
-        for field in ("defect_type", "severity", "severity_scale", "location", "findings_text"):
+        row["severity_src"] = sources(rating_refs)
+        row["severity_scale_src"] = sources(scale_refs) if not parent else ""
+        for field in ("defect_type", "location", "findings_text"):
             row[field + "_src"] = sources(raw["evidence"])
         row["material_src"] = sources(context["evidence"])
         tables["defects"].append(row)
@@ -859,10 +1018,14 @@ def to_tables(result: dict) -> dict:
     tables["component_observations"] = list(observations.values())
     for sid, iid in inspection_ids.items():
         members = [o for o in observations.values() if o["inspection_id"] == iid]
+        if assign_overall:
+            cites("inspections", iid, "overall_condition", overall_refs)
         tables["inspections"].append({"inspection_id": iid, "structure_id": sid, "report_year": year,
             **{key: "NR" for key in ft.INSPECTION_FIELDS}, "document_kind": result["document_kind"], "coverage": coverage,
             "n_component_obs": len(members), "n_defects": sum(o["n_defects"] for o in members), "pdf_pages": result["coverage"]["pdf_pages"],
             "source_file": source, "source_sha256": sha, "rating_scales": [], "rating_scope": "inspection", "scoped_conditions": [],
+            "overall_condition": evidence[overall_refs[0]]["condition"] if assign_overall else "NR",
+            "overall_condition_src": sources(overall_refs) if assign_overall else "",
             "reviewed_overrides": False})
     for limitation in result["limitations"]:
         tables["review"].append({"source_file": source, "table": "manifest", "row_id": source,
@@ -883,4 +1046,23 @@ def to_tables(result: dict) -> dict:
         **{k: result["coverage"][k] for k in ("processed_pages", "missed_pages", "partially_processed_pages")
            if k in result["coverage"]},
         "body_coverage_gaps": result["failures"], "schema_version": VERSION, "method": result.get("method", "A"), "reviewed_overrides": False})
+    manifest = tables["manifest"][0]
+    manifest["structure_ratings"] = [{k: evidence[r][k] for k in ("condition", "page", "paragraph", "quote")}
+                                     for r in overall_refs]
+    manifest["ocr_skipped"] = skipped_ocr
+    manifest["excluded_pages"] = coverage_info.get("excluded_pages", [])
+    if selected and "excluded_pages" not in coverage_info:
+        manifest["excluded_pages"] = sorted(set(range(1, coverage_info["pdf_pages"] + 1)) - selected)
+    manifest["low_text_pdf_pages"] = coverage_info.get("low_text_pages", [])
+    if skipped_ocr and "ocr_skipped" not in coverage_info:
+        # Older reader versions could count a scanned page's footer as a processed page.
+        skipped_numbers = {item["page"] for item in skipped_ocr}
+        if "processed_pages" in manifest:
+            manifest["processed_pages"] = sorted(set(manifest["processed_pages"]) - skipped_numbers)
+        manifest["missed_pages"] = sorted(set(manifest.get("missed_pages", [])) | skipped_numbers)
+    for skipped in skipped_ocr:
+        tables["review"].append({"source_file": source, "table": "manifest", "row_id": source,
+                                 "field": "coverage", "code": "ocr_skipped",
+                                 "message": f"PDF page {skipped['page']} skipped during OCR. {skipped['reason']}."})
+    manifest["grades"] = grade_summary(tables)
     return tables

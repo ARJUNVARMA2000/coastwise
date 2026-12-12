@@ -37,46 +37,14 @@ from pathlib import Path
 
 import numpy as np
 
+from .analysis_rows import CLASS_LABEL, classify_defect, code_grade
+
 STATIC = Path(__file__).resolve().parent / "static"
 
 # --------------------------------------------------------------------------- defect classes and elements
 
 GRADES = ["none", "minor", "moderate", "advanced", "severe"]
 GRADE_INDEX = {name: i for i, name in enumerate(GRADES)}
-
-# Priority-ordered defect classes. The first pattern that matches wins, so the
-# more specific / more severe mechanism is listed first.
-DEFECT_CLASSES: list[tuple[str, str, str]] = [
-    ("chemical_deterioration", "Chemical deterioration",
-     r"chem|\basr\b|alkali|sulfate|sulphate|chloride|carbonation|petrograph|dedolomit|ettringite"),
-    ("exposed_reinforcement", "Exposed / lost reinforcement",
-     r"exposed (?:reinf|rebar|steel|strand)|reinf\.?\b|rebar|strand (?:loss|lost|exposed)|lost strands?|exposed and lost"),
-    ("spall", "Spall / delamination", r"spall|pop-?out|delaminat|scal(?:ing|e)\b|disintegrat|abrasion|abraded surface"),
-    ("crack", "Crack", r"crack|\bcrk\b|v-crk|fractur|fissure|split(?!ting bolt)"),
-    ("hardware", "Loose / missing hardware",
-     r"bolt|nut\b|washer|hardware|bracket|connection|fastener|strap|chain|cap plate|anchor|shear stud|rivet|gusset|conduit|cleat|mis-?drilled|holes? (?:not )?recess"),
-    ("rubber_fender", "Rubber fender damage", r"rubber|fender (?:unit|element|damage|deteriorat|separat)"),
-    ("timber_decay", "Timber decay / wear",
-     r"\brot\b|rotted|rotten|decay|borer|check(?:s|ing)?\b|weather(?:ed|ing)|worn|abrad|timber|wood|plank|whaler|wale\b"),
-    ("missing_component", "Missing component",
-     r"missing|not in place|absent|removed|lost (?:pile|section|cap)"),
-    ("deformation_impact", "Deformation / impact damage",
-     r"buckl|\bbent\b(?! \d)|deform|impact|dent|bow(?:ed|ing)\b|twist|sheared|broken"),
-    ("corrosion_section_loss", "Corrosion / section loss",
-     r"corro|rust|section loss|perforat|\bholes?\b|pitting|oxidat|thickness loss|wall loss"),
-    ("coating_loss", "Coating loss", r"coating|paint|epoxy|galvaniz"),
-    ("movement", "Movement / displacement",
-     r"movement|displace|tilt|settle|misalign|rotat|differential|\bgap\b|shift|heave|lean|overturn|change in slope"),
-    ("void_scour_fill_loss", "Void / scour / fill loss",
-     r"void|scour|erosion|erod|fill loss|exposed fill|undermin|washout|sinkhole|loss of fill|cavity|overtop|unprotected shoreline"),
-    ("structural_loss", "Structural damage / capacity loss",
-     r"loss of support|unsupported|breakage|compromised|capacity|insufficient|damaged?\b|deteriorat|service life|failed|failure"),
-    ("biological_debris", "Marine growth / vegetation / debris",
-     r"marine growth|vegetation|tree|debris|fouling|algae"),
-]
-CLASS_LABEL = {key: label for key, label, _ in DEFECT_CLASSES}
-CLASS_LABEL["other"] = "Other / unclassified"
-CLASS_PATTERNS = [(key, re.compile(pattern, re.I)) for key, _, pattern in DEFECT_CLASSES]
 
 MATERIAL_HINTS = [
     ("rubber", r"rubber"),
@@ -132,13 +100,6 @@ SYSTEM_KEYWORDS: list[tuple[str, str]] = [
 SYSTEM_RES = [(key, re.compile(pattern, re.I)) for key, pattern in SYSTEM_KEYWORDS]
 
 
-
-
-def classify_defect(text: str) -> str:
-    for key, pattern in CLASS_PATTERNS:
-        if pattern.search(text or ""):
-            return key
-    return "other"
 
 
 def infer_material(text: str, defect_class: str, fallback: str = "") -> str:
@@ -201,18 +162,11 @@ def system_key(text: str, element_kind: str = "") -> str:
 
 # --------------------------------------------------------------------------- Method B rows -> defect events
 
-SEVERITY_GRADE = {"MN": 1, "MD": 2, "MJ": 3, "SV": 4, "S": 4}
-SEVERITY_RE = re.compile(r"(MN|MD|MJ|SV|S)( \((Minor|Moderate|Major|Severe)\))?")
 METHOD_B_ELEMENT_RES = [
     (re.compile(r"\bpile (\d+(?:\.\d+)?)-([A-H](?:\.\d+)?)"), "pile"),       # PIER 2 pile 47-E, 86-E.5, 7.5-G BAT
     (re.compile(r"\bbent (\d+) row ([A-C])"), "pile"),                       # ... plumb pile, bent 364 row A
     (re.compile(r"^(?:Bollard|Cleat) at (\d+[-+]\d+) ([A-Z])"), "mooring"),  # Bollard at 20-21 A
 ]
-
-
-def grade_for(severity: str) -> int | None:
-    match = SEVERITY_RE.fullmatch((severity or "").strip())
-    return SEVERITY_GRADE[match.group(1)] if match else None
 
 
 def skip_reason(severity: str) -> str:
@@ -272,13 +226,14 @@ def build_method_b_events(source: Path | dict) -> tuple[list[dict], list[dict], 
             "asset_key": report["key"], "asset_name": report["title"], "inspection_year": year,
             "report_role": "inspection", "repairs_since_previous": "unknown", "link_break": False,
             "registry_notes": report.get("scope_note", ""), "document_type": "inspection report",
-            "inventory_status": report.get("status", ""), "model": "Method B (inspector's severity code)",
+            "inventory_status": report.get("status", ""),
+            "model": data["path"] if data.get("kind") == "run" else "Method B (inspector's severity code)",
             "pages": report.get("pdf_pages", ""), "defect_count": len(rows), "human": None,
         }
         reports.append(meta)
         skipped[report["key"]] = Counter()
         for row in rows:
-            grade = row["grade"] if row.get("grade") is not None else grade_for(row["s"])
+            grade = row.get("grade") if row.get("live") else code_grade(row["s"])[0]
             if grade is None:
                 skipped[report["key"]][row.get("skip") or skip_reason(row["s"])] += 1
                 continue
@@ -300,6 +255,7 @@ def build_method_b_events(source: Path | dict) -> tuple[list[dict], list[dict], 
                 "component_key": component_key, "component_level": level, "system_key": system,
                 "defect_type_raw": defect_type, "defect_class": defect_class,
                 "defect_class_label": CLASS_LABEL[defect_class], "material": material, "description": row["q"],
+                "grade_source": row.get("grade_source", "code"),
                 "grade": grade, "grade_label": GRADES[grade], "extent": "", "model_confidence": "",
                 "rationale": "", "severity_raw": row["s"], "extent_raw": "", "urgency_raw": "",
                 "measurement": row["m"], "measurement_value": None, "measurement_unit": None,
@@ -737,6 +693,7 @@ def forecast_row(model: RateModel, defect: dict) -> dict:
         "next_grade_mean": round(sum(k * p for k, p in enumerate(dist)), 2),
         "p_worse_by_next": round(1 - dist[defect["grade"]], 3),
         **{k: defect[k] for k in ROW_FIELDS},
+        **({"grade_source": defect["grade_source"]} if "grade_source" in defect else {}),
         "action_now": rule["label"], "action_key": rule["action"], "action_window": rule["window"],
         "repair_now": fc["repair_now"],
         "p_degrade_1y": None if fc["p_degrade_by"]["1"] is None else round(fc["p_degrade_by"]["1"], 3),
@@ -869,13 +826,12 @@ class NotEnoughData(ValueError):
 
 
 def live_notes(source: dict, pairs: list[dict], events: list[dict], dataset: dict) -> list[str]:
-    """Method notes for a Method B run made on the website (its grades can come from two places)."""
+    """Explain the data and grade sources for the selected report."""
     elements = len({(e["asset_key"], e["component_key"] or e["location"]) for e in events})
     skipped = "; ".join(f"{n} {reason}" for counts in source["skipped"].values()
                         for reason, n in sorted(counts.items(), key=lambda kv: -kv[1]))
     return [
-        f"Defects are the rows this Method B run extracted: one row is one defect. {len(events)} of "
-        f"{source['defect_rows']} rows carry a grade and are forecast." + (f" Left out: {skipped}." if skipped else ""),
+        f"The forecast uses {len(events)} of {source['defect_rows']} extracted defect rows." + (f" Left out: {skipped}." if skipped else ""),
         *dataset.get("notes", []),
         "This report holds one inspection, so nothing here is linked across inspections and no rate is fitted on "
         f"these defects. The rates come from {len(pairs)} linked pairs on the "

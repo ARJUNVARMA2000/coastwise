@@ -48,11 +48,15 @@ def test_method_b_data_is_consistent():
 
 def test_answer_key_rows_have_images_and_no_sesuit():
     data = json.loads((STATIC / "answer-key" / "data.json").read_text())
-    assert len(data["questions"]) == 3
+    assert "questions" not in data
+    assert len(data["checked"]) == 20
+    decision, = [c for c in data["checked"] if c["outcome"] == "convention"]
+    assert decision["original_outcome"] == "open" and decision["after"][0]["type"] == "collapse"
+    assert "Three questions" not in (STATIC / "answer-key" / "index.html").read_text()
     assert {c["report"] for c in data["checked"]} == {"Alameda", "Berkeley"}
     for c in data["checked"]:
         assert (STATIC / "answer-key" / c["img"]).is_file()
-        assert c["outcome"] in {"match", "kept", "corrected", "removed", "open"}
+        assert c["outcome"] in {"match", "kept", "corrected", "removed", "convention"}
 
 
 def test_defect_importance_matches_method_b_rows():

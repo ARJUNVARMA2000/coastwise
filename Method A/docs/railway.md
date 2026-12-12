@@ -1,5 +1,7 @@
 # Railway deployment
 
+See the [Coastwise handover guide](../../Coastwise-Setup.md) for the current installation and transfer checklist.
+
 Coastwise runs at **https://coastwise-production.up.railway.app** in the dedicated **Coastwise** project, `production` environment, `coastwise` service. The existing workspace password is configured in Railway; keep secret values out of this document.
 
 ## Current dataset and startup replacement
@@ -10,7 +12,7 @@ The entrypoint validates all current files and source hashes, stages the eight e
 
 Restoring Alameda and Berkeley alongside DSNY, both main-branch pushes and publication were explicitly approved. Restoration and release checks make no model calls. The earlier parallel high-reasoning DSNY processing remains under its unchanged $30 cap. Source reviews identify omitted findings, uncertain grading and measurement/rating scope errors. The website and exports retain the limitations; deployment does not certify correctness. Method B and team-authored pages are outside this dataset replacement. See `docs/method-a/latest-release.md` for final counts, timing and billing.
 
-Set `COASTWISE_ENABLE_LEGACY_QUEUE=0`. New uploads use native text, bounded chunks and one extraction-and-grade request per chunk; no OCR, retry or separate judge/grading pass is added.
+Set `COASTWISE_ENABLE_LEGACY_QUEUE=0`. New uploads use the Method B layout reader with OCR. Rejected HTTP 429 requests receive up to two retries within the report budget.
 
 Incognito uploads use the OS temporary directory (`coastwise-incognito-<uid>/session-*`), outside `/data/runs`. Each process holds a filesystem lock so startup can reclaim crashed processes' private files without deleting a live process's files. Use the existing single application process/replica: private session state is deliberately memory-only and cannot be shared across workers. Keep the temporary directory off persistent volumes and backups. A browser-session HttpOnly cookie owns private access independently of the shared workspace login; credentials are not put in links. All private artifacts and caches are temporary, including model prompts/responses and usage files. No private index or content-bearing billing record is written to the saved library.
 
@@ -21,11 +23,11 @@ Incognito uploads use the OS temporary directory (`coastwise-incognito-<uid>/ses
 - Service: `0a6f7a7c-fff2-472a-81e0-b21bb9566603`
 - Volume: `470214d0-efc8-4f3d-af6d-858215d89033`, mounted at `/data`
 - Files and completed runs: `/data/runs`
-- One replica with an explicit limit of 1 vCPU and 1 GB RAM; a 5 GB persistent volume. Two processing tasks may run concurrently. Railway uploads are limited to 50 MB per PDF.
+- One replica. Confirm current resource limits and available storage in Railway before a large run. Two processing tasks may run concurrently. Railway uploads are limited to 50 MB per PDF.
 
 The service uses the filesystem job runner with a persistent Railway volume. It requires no GCP services. Completed reports, source images, saved assessments and downloads survive service restarts. Interrupted in-flight jobs are marked failed after restart; they never automatically repeat a paid model request. Starting another run is an explicit action.
 
-The saved-report/batch index is `/data/runs/workspace.sqlite3`. Historical bulk dispatch is disabled. The current server accepts only direct Method A one-shot extraction. Interrupted work is not automatically repeated. Keep the database and per-run directories together in any backup. Human-reference snapshots live below `/data/runs/_reference`. See `docs/bulk-scoring.md` for budget accounting, imports and comparison semantics.
+The saved-report/batch index is `/data/runs/workspace.sqlite3`. Historical bulk dispatch is disabled. The current server accepts only direct Method A one-shot extraction. Interrupted work is not automatically repeated. Keep the database and per-run directories together in any backup. The reference labels are supplied separately with the test dataset.
 
 The container starts as root only to initialize ownership of the mounted directory, then `gosu` starts the application as `appuser` (UID 10001). Railway supplies HTTPS; Uvicorn trusts the platform's forwarded protocol so origin checks and Secure session cookies work correctly. Hosted startup refuses to serve without password protection and a strong signing secret.
 
@@ -35,7 +37,8 @@ Set these on the Coastwise production service, never in a Docker layer or upload
 
 | Variable | Value |
 | --- | --- |
-| `OPENROUTER_API_KEY` | Existing key from the ignored local `.env` |
+| `OPENROUTER_API_KEY` | OpenRouter key for saved uploads |
+| `MIRA_PILOT_OPENROUTER_API_KEY` | OpenRouter key for temporary uploads |
 | `OPENROUTER_MODEL` | `deepseek/deepseek-v4.1-flash-1017` |
 | `COASTWISE_ACCESS_PASSWORD` | Existing requested workspace password |
 | `COASTWISE_SESSION_SECRET` | Existing random signing secret, at least 32 characters |

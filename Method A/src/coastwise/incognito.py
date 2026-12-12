@@ -1,6 +1,7 @@
 """Temporary, session-owned runs. Never writes to the shared report index."""
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import hashlib
 import hmac
@@ -36,6 +37,7 @@ class Entry:
     busy: bool = False
     readers: int = 0
     deleted: bool = False
+    worker: asyncio.Task | None = None
 
 
 class PrivateRuns:
@@ -93,9 +95,18 @@ class PrivateRuns:
                 entry.readers -= 1
                 self._collect(identity, entry)
 
+    def bind_worker(self, identity: str):
+        """The extraction task runs on its own thread's event loop."""
+        with self.lock:
+            entry = self.entries[identity]
+            if entry.deleted:
+                raise asyncio.CancelledError
+            entry.worker = asyncio.current_task()
+
     def finish(self, identity: str):
         with self.lock:
             if entry := self.entries.get(identity):
+                entry.worker = None
                 entry.busy = False
                 entry.expires_at = time.time() + TTL
                 self._collect(identity, entry)
@@ -109,10 +120,15 @@ class PrivateRuns:
     def delete_group(self, identity: str):
         with self.lock:
             group = self.entries[identity].group
+            pending = False
             for key, entry in list(self.entries.items()):
                 if entry.group == group:
+                    pending |= entry.busy
+                    if entry.worker and not entry.deleted:
+                        entry.worker.get_loop().call_soon_threadsafe(entry.worker.cancel)
                     entry.deleted = True
                     self._collect(key, entry)
+            return pending
 
     def _collect(self, identity: str, entry: Entry):
         if not entry.busy and not entry.readers and (entry.deleted or entry.expires_at <= time.time()):

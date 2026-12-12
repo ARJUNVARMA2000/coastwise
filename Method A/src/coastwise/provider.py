@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import random
 import time
+from email.utils import parsedate_to_datetime
 
 import httpx
 
@@ -14,6 +16,18 @@ class ModelError(RuntimeError):
 
 class RateLimited(ModelError):
     """HTTP 429: rejected before generation, so nothing was billed."""
+
+
+def retry_delay(header: str | None, attempt: int) -> float:
+    """Retry-After may be a delay in seconds or an HTTP date."""
+    if header:
+        try:
+            if header.strip().isdigit():
+                return float(header)
+            return max(0.0, parsedate_to_datetime(header).timestamp() - time.time())
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return 2 ** attempt + random.uniform(0, 0.5)
 
 
 class OpenRouter:
@@ -34,6 +48,11 @@ class OpenRouter:
         if not 1 <= max_attempts <= 3:
             raise ValueError("max_attempts must be between 1 and 3")
         self.max_attempts = max_attempts
+        self.retry_at = 0.0
+        self.deadline = float("inf")
+        self.request_limit = None
+        self.dispatched = 0
+        self.on_rate_limit = None
         self.ledger = ledger
         self.capture_responses = capture_responses
         self.responses: list[dict] = []
@@ -138,14 +157,27 @@ class OpenRouter:
         else:
             estimate = ((allowance - self.max_tokens) * float(prices["prompt"]) +
                         self.max_tokens * float(prices["completion"]) + float(prices.get("request", 0)))
+        stage = getattr(self, "stage", None)
         for attempt in range(self.max_attempts):
+            # Chunks share one client. Space out callers leaving a cooldown, without holding a reservation.
+            while True:
+                if self.request_limit is not None and self.dispatched >= self.request_limit:
+                    raise ModelError("Request limit reached" + (" after HTTP 429." if attempt else "."))
+                now = time.monotonic()
+                if self.retry_at <= now:
+                    break
+                if self.retry_at >= self.deadline:
+                    raise RateLimited("HTTP 429. The provider's wait exceeds the remaining run time.")
+                await asyncio.sleep(self.retry_at - now)
+            if self.retry_at and now - self.retry_at < 0.25:
+                self.retry_at = now + 0.25
             if self.reserved + estimate > self.max_usd or self.tokens + allowance > self.max_total_tokens:
                 raise ModelError("Run budget reached. Raise the cap or use fewer pages/output tokens.")
             started = time.monotonic()
             entry = {"model_requested": self.model, "provider_requested": self.provider or None,
                      "attempt": attempt + 1, "reserved_usd": estimate}
-            if getattr(self, "stage", None):
-                entry["stage"] = self.stage
+            if stage:
+                entry["stage"] = stage
             if "reasoning" in body:
                 entry["reasoning"] = body["reasoning"]
             reservation = None
@@ -153,6 +185,7 @@ class OpenRouter:
                 fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
                 reservation = self.ledger.reserve(estimate, entry, fingerprint)
                 entry["ledger_attempt_id"] = reservation
+            self.dispatched += 1
             self.reserved += estimate
             self.tokens += allowance
             try:
@@ -160,16 +193,19 @@ class OpenRouter:
                     "Authorization": f"Bearer {self.api_key}",
                     "X-OpenRouter-Title": "Coastwise inspection workbench"})
                 entry["http_status"] = resp.status_code
-                if (resp.status_code == 429 or resp.status_code >= 500) and attempt < self.max_attempts - 1:
-                    entry["error"] = "Transient provider error; request reservation retained"
-                    await asyncio.sleep(0.5 * (2 ** attempt))
-                    continue
                 if resp.status_code == 429:
                     # No generation happened, so this attempt's reservation is released.
                     self.reserved -= estimate
                     self.tokens -= allowance
-                    entry["reserved_usd"] = 0.0
-                    raise RateLimited("OpenRouter returned HTTP 429. The request was rate limited and not processed.")
+                    if self.max_attempts > 1:
+                        delay = retry_delay(resp.headers.get("Retry-After"), attempt)
+                        self.retry_at = max(self.retry_at, time.monotonic() + delay)
+                    entry.update(reserved_usd=0.0, usage={"cost": 0.0}, error="HTTP 429")
+                    if attempt + 1 >= self.max_attempts:
+                        raise RateLimited(f"OpenRouter returned HTTP 429. Reached the {self.max_attempts}-attempt limit.")
+                    if self.on_rate_limit:
+                        self.on_rate_limit(attempt + 2)
+                    continue
                 if resp.status_code == 402:
                     raise ModelError("OpenRouter reported insufficient credits (HTTP 402). Contact the key owner.")
                 if resp.is_error:
@@ -195,9 +231,8 @@ class OpenRouter:
                 return message
             except httpx.TransportError as exc:
                 entry["error"] = type(exc).__name__
-                if attempt == self.max_attempts - 1:
-                    raise ModelError(f"OpenRouter connection failed after {self.max_attempts} attempt(s)") from exc
-                await asyncio.sleep(0.5 * (2 ** attempt))
+                # An interrupted response may already have been billed.
+                raise ModelError("OpenRouter connection failed. Billing is unknown, so this request was not repeated.") from exc
             finally:
                 entry["seconds"] = round(time.monotonic() - started, 3)
                 self.logs.append(entry)

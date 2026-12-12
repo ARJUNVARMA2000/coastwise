@@ -672,8 +672,9 @@ async def start_run(job_id: str, request: Request, config: str = Form(...), api_
         raise HTTPException(409, "This PDF is a release report in the shared library. Choose Temporary run "
                                  "so the release version stays on the site.")
     if private:
-        directory = PRIVATE.create(run_id, request.cookies.get(incognito.COOKIE), busy=True,
-                                   group=PRIVATE.entries[job_id].group)
+        # A new extraction from a completed run is independent of the older results.
+        group = PRIVATE.entries[job_id].group if JOBS[job_id]["status"] == "uploaded" else run_id
+        directory = PRIVATE.create(run_id, request.cookies.get(incognito.COOKIE), busy=True, group=group)
     else:
         directory = ROOT / run_id
         directory.mkdir(parents=True)
@@ -734,6 +735,8 @@ def execute_run(directory: Path, job: dict, run_config: RunConfig | ScoringWebCo
         pdf, client = None, None
         pipeline_started = time.monotonic()
         try:
+            if job.get("incognito"):
+                PRIVATE.bind_worker(job["id"])
             if isinstance(run_config, ScoringWebConfig) and run_config.extraction_mode == "method_a_one_shot":
                 names = await run_method_a_one_shot(directory, job, run_config, preview, key, progress)
             elif isinstance(run_config, ScoringWebConfig) and run_config.extraction_mode in {"four_table_v1", "four_table_v2"}:
@@ -783,14 +786,18 @@ def execute_run(directory: Path, job: dict, run_config: RunConfig | ScoringWebCo
                 store.upload(job["id"], directory, names)
             terminal = job.pop("result_status", "complete")
             if terminal != "complete" and not preview:
-                final_stage = f"{label} partial results — review coverage limitations"
+                final_stage = f"{label} partial results. Review coverage limitations."
             if terminal == "failed" and not preview:
                 final_stage = "No pages were extracted"
-            elif not preview and job.get("findings_count") == 0:
+            elif terminal == "complete" and not preview and job.get("findings_count") == 0:
                 final_stage = "No findings found"
             job.update(status="complete" if preview else terminal,
                        stage="Source preview" if preview else final_stage,
                        artifacts_ready_at=time.time())
+        except asyncio.CancelledError:
+            if not job.get("incognito"):
+                raise
+            job.update(status="cancelled", stage="Cancelled")
         except (RuntimeError, ValueError, TypeError, OSError, KeyError) as exc:
             job.update(status="failed", stage=str(exc)[:400])
             if job.get("extraction_mode") == "method_a_one_shot" and not preview and not job.get("processed_page_count"):
@@ -816,11 +823,15 @@ FOUR_TABLE_STAGE_FILES = ["four-table-extraction.json", "four-table-grading.json
 
 
 def failure_reason(result: dict) -> str:
-    """Why a run extracted nothing, in one line for the person who started it."""
-    if result.get("failures"):
-        return result["failures"][0]["message"]
-    if skipped := result.get("layout", {}).get("ocr_skipped"):
-        return f"No readable text in the selected pages. OCR on page {skipped[0]['page']}: {skipped[0]['reason']}."
+    """Group identical errors so a failed run still identifies the affected pages."""
+    issues = {}
+    for failure in result.get("failures", []):
+        issues.setdefault(failure["message"], set()).update(failure["pages"])
+    for skipped in result.get("layout", {}).get("ocr_skipped", []):
+        issues.setdefault(f"OCR skipped ({skipped['reason']}).", set()).add(skipped["page"])
+    if issues:
+        return " ".join(message + (" Affected PDF pages " + ", ".join(map(str, sorted(pages))) + "." if pages else "")
+                        for message, pages in issues.items())
     return next((x for x in result.get("limitations", []) if "No model call was made" in x),
                 "No part of the report was processed.")
 
@@ -839,12 +850,15 @@ async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringW
     client = None if preview else method_a_one_shot.make_client(config, key)
     runtime = (max(run_config.max_runtime_seconds, method_b_layout.MAX_RUNTIME_SECONDS)
                if run_config.reader == "layout" else run_config.max_runtime_seconds)
+    private = PRIVATE.entries.get(job["id"]) if job.get("incognito") else None
     try:
         result = await method_a_one_shot.run_report(
             directory / "source.pdf", job["id"], directory / "four_table", config,
             client=client, preview=preview, progress=progress,
             max_runtime_seconds=runtime, source_name=job.get("filename"),
-            body_pages=run_config.pages)
+            body_pages=run_config.pages, cancelled=(lambda: private.deleted) if private else None)
+        if private and private.deleted:
+            raise asyncio.CancelledError
         if result["input_sha256"] != job["source_sha256"]:
             raise ValueError("The saved PDF differs from the uploaded source")
         job["processed_page_count"] = len(result["coverage"]["processed_pages"])
@@ -863,6 +877,8 @@ async def run_method_a_one_shot(directory: Path, job: dict, run_config: ScoringW
         if job.get("upload_started_at"):
             metrics["upload_to_artifacts_seconds"] = round(time.time() - job["upload_started_at"], 3)
         manifest = public["manifest"][0]
+        if job.get("incognito"):
+            job["grades"] = manifest["grades"]
         summary = {**{k: v for k, v in result.items() if k != "tables"},
                    "workflow": "scoring", "full_schema": False, "extraction_mode": "method_a_one_shot",
                    "metrics": metrics, "chunks": None, "header": None,
@@ -999,8 +1015,9 @@ def status(job_id: str):
 def delete_private_run(job_id: str):
     if job_id not in PRIVATE.entries:
         raise HTTPException(404, "Private run unavailable or expired")
-    PRIVATE.delete_group(job_id)
-    return {"deleted": True, "cleanup_pending": PRIVATE.entries[job_id].busy}
+    pending = PRIVATE.delete_group(job_id)
+    ANALYSIS.sweep(private_run_alive)
+    return {"deleted": True, "cleanup_pending": pending}
 
 
 @app.post("/api/runs/{job_id}/ready")
@@ -1141,6 +1158,8 @@ def saved_report_tables(run_id: str = "") -> tuple[dict | None, list[dict]]:
 def analysis_datasets(request: Request, kind: str = ""):
     """Every dataset this browser can analyze. ``kind`` names the analysis, so that a saved report is offered
     only when its rows can support it."""
+    if kind and kind not in live_analysis.KINDS:
+        raise HTTPException(400, "Unknown analysis")
     owner = session_owner(request)
     now = time.time()
     runs = []
@@ -1149,16 +1168,15 @@ def analysis_datasets(request: Request, kind: str = ""):
         if (not owner or not hmac.compare_digest(entry.owner, owner) or entry.deleted or entry.busy
                 or entry.expires_at <= now or not live_analysis.usable_run(job)):
             continue
-        found = job.get("findings_count")
+        option = live_analysis.dataset_option(job["grades"], kind)
         runs.append({"id": "run:" + run_id, "group": "temporary", "label": job["filename"],
-                     "detail": ("defect rows not counted" if found is None else f"{found:,} defect rows")
-                               + " · temporary Method B run",
-                     "defects": found, "available": True, "reason": "", "expires_at": entry.expires_at,
+                     "detail": f"{option['defects']:,} defect rows · {option['graded']:,} eligible · temporary Method B run",
+                     **option, "expires_at": entry.expires_at,
                      "finished_at": job.get("artifacts_ready_at") or job.get("created_at")})
     runs.sort(key=lambda r: -(r["finished_at"] or 0))
-    tables, reports = saved_report_tables()
+    _, reports = saved_report_tables()
     return {"datasets": [*runs, *live_analysis.published_datasets(),
-                         *live_analysis.saved_datasets(reports, tables["defects"], kind)]}
+                         *live_analysis.saved_datasets(reports, kind)]}
 
 
 @app.post("/api/analysis/{kind}")
@@ -1168,9 +1186,14 @@ def start_analysis(kind: str, request: Request, body: Annotated[dict, Body()]):
     dataset = body.get("dataset")
     if not isinstance(dataset, str):
         raise HTTPException(400, "Choose a dataset")
+    include_estimates = body.get("include_estimates", False)
+    if not isinstance(include_estimates, bool):
+        raise HTTPException(400, "include_estimates must be true or false")
     source, _, key = dataset.partition(":")
     owner = run_id = None
     if source == "published":
+        if include_estimates:
+            raise HTTPException(400, "Published analyses use their original ratings")
         data, reason = live_analysis.published_dataset(key)
         if data is None:
             raise HTTPException(409 if reason else 404, f"This dataset cannot be analyzed here: {reason}." if reason
@@ -1198,6 +1221,12 @@ def start_analysis(kind: str, request: Request, body: Annotated[dict, Body()]):
                                                     title=label, saved=True)}
     else:
         raise HTTPException(404, "Dataset not found")
+    if "run" in payload:
+        summary = tables["manifest"][0]["grades"]
+        option = live_analysis.dataset_option(summary, kind, include_estimates)
+        if not option["available"]:
+            raise HTTPException(409, option["reason"] + ".")
+        payload["run"]["include_estimates"] = include_estimates
     try:
         job = ANALYSIS.start(kind, dataset, label, payload, owner=owner, run_id=run_id)
     except live_analysis.Busy as exc:
@@ -1228,27 +1257,23 @@ def analysis_job(job_id: str, request: Request):
 
 METHOD_PAGES = {"A": ("/extraction", "Native text"), "B": ("/method-b/", "Layout-aware")}
 STOPPED = {"failed", "skipped", "unavailable"}
-_SAVED_OPTIONS = {"key": None, "importance": {}, "methods": {}}
+_SAVED_OPTIONS = {"key": None, "reports": {}}
 
 
-def saved_report_options(current: set[str]) -> tuple[dict, dict]:
-    """(whether feature importance can run on each saved report, each saved report's method), by run id.
-
-    A finished run never changes, so this is worked out once for each set of reports the library shows."""
+def saved_report_options(current: set[str]) -> dict:
+    """Cache the analysis summaries only while the same saved reports are visible."""
     key = frozenset(current)
     if _SAVED_OPTIONS["key"] != key:
-        tables, reports = saved_report_tables()
-        options = live_analysis.saved_datasets(reports, tables["defects"], "feature-importance")
-        _SAVED_OPTIONS.update(key=key, importance={d["id"].removeprefix("saved:"): d for d in options},
-                              methods={r["run_id"]: r.get("method") for r in reports})
-    return _SAVED_OPTIONS["importance"], _SAVED_OPTIONS["methods"]
+        _, reports = saved_report_tables()
+        _SAVED_OPTIONS.update(key=key, reports={r["run_id"]: r for r in reports})
+    return _SAVED_OPTIONS["reports"]
 
 
 def my_run_row(job: dict, *, temporary: bool, directory: Path, shown: bool, hidden_reason: str = "",
                expires_at: float | None = None, analyses: dict | None = None, method: str | None = None,
-               importance: dict | None = None) -> dict:
+               grades: dict | None = None) -> dict:
     """One row of My Runs. ``shown`` says the run's tables can be opened on the site; ``analyses`` holds the
-    live analyses already started on it; ``importance`` is a saved report's entry from saved_report_options."""
+    live analyses already started on it. Grades include the reasons an analysis is unavailable."""
     run_id, status = job["id"], job.get("status") or ""
     finished = status in {"complete", "partial"}
     method = next((m for m in (job.get("method"), method) if m in METHOD_PAGES), "B" if temporary else "A")
@@ -1274,15 +1299,20 @@ def my_run_row(job: dict, *, temporary: bool, directory: Path, shown: bool, hidd
             cell["detail"] = "Available when the extraction finishes"
         elif temporary and not live_analysis.usable_run(job):
             cell["detail"] = "Runs on Method B datasets only"
-        elif not temporary and kind != "feature-importance":
-            # The Forecast page does not list saved reports; they are offered on Feature importance only.
-            cell["detail"] = "The forecast does not run on saved reports"
-        elif not temporary and not (importance or {}).get("available"):
-            reason = (importance or {}).get("reason") or "this report's rows cannot support the analysis"
-            cell["detail"] = reason[:1].upper() + reason[1:]
+        elif not grades:
+            cell["detail"] = "Grade counts are unavailable"
         else:
+            option = live_analysis.dataset_option(grades, kind)
             dataset_id = ("run:" if temporary else "saved:") + run_id
-            cell.update(state="not_run", href=f"/{kind}/?" + urlencode({"dataset": dataset_id}))
+            href = f"/{kind}/?" + urlencode({"dataset": dataset_id})
+            if not option["available"]:
+                reason = option["reason"]
+                cell["detail"] = reason[:1].upper() + reason[1:]
+                if option["can_explore"]:
+                    cell.update(state="explore", href=href + "&estimates=1")
+                cells[kind] = cell
+                continue
+            cell.update(state="not_run", href=href, detail=f"{option['graded']:,} eligible")
             if found := (analyses or {}).get(kind):
                 cell["state"] = {"complete": "ready", "running": "running"}.get(found.status, "failed")
                 cell["detail"] = (live_analysis.result_summary(kind, found.result) if found.status == "complete"
@@ -1295,7 +1325,7 @@ def my_run_row(job: dict, *, temporary: bool, directory: Path, shown: bool, hidd
             "pdf": {"href": (f"/api/runs/{run_id}/download/source.pdf?inline=1"
                              if (directory / "source.pdf").is_file() else None),
                     "filename": job.get("filename") or "Report.pdf", "pages": job.get("pages")},
-            "dataset": dataset,
+            "dataset": dataset, "grades": grades,
             "method": {"key": method, "label": f"Method {method}", "detail": reader, "href": page,
                        "model": job.get("model") or ""},
             "analyses": cells}
@@ -1354,11 +1384,11 @@ def my_runs(request: Request):
         rows.append(my_run_row(
             job, temporary=True, directory=entry.path, shown=(entry.path / "four_table" / "result.json").is_file(),
             hidden_reason="This run produced no result tables", expires_at=None if entry.busy else entry.expires_at,
-            analyses=ANALYSIS.latest("run:" + run_id, owner)))
+            analyses=ANALYSIS.latest("run:" + run_id, owner), grades=job.get("grades")))
     library = ledger_rows()
     current = {run_id for run_id, _ in extraction_workspace.upload_runs(ROOT, library)}
     sources = {row.get("source_sha256") for row in library if row["id"] in current}
-    importance, methods = saved_report_options(current) if current else ({}, {})
+    options = saved_report_options(current) if current else {}
     if auth.private_only(request):
         # A client sign-in reads the library's reports; the team's replaced and failed runs are not its history.
         library = [row for row in library if row["id"] in current]
@@ -1370,7 +1400,7 @@ def my_runs(request: Request):
                            if row.get("source_sha256") in sources else "This run's tables are not in the library"),
             # A saved report's results are the same for everyone signed in, so they have no owner.
             analyses=ANALYSIS.latest("saved:" + run_id, None) if run_id in current else None,
-            method=methods.get(run_id), importance=importance.get(run_id)))
+            method=options.get(run_id, {}).get("method"), grades=options.get(run_id, {}).get("grades")))
     rows.extend(published_method_b_rows())
     rows.sort(key=lambda r: -(r["timestamp"] or 0))
     return {"runs": rows, "temporary_minutes": incognito.TTL // 60}
