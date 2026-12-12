@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from test_incognito import private_app, start, upload, wait  # noqa: F401 - pytest fixture reuse
+from test_incognito import private_app, start, upload, wait, wait_for_saved_run  # noqa: F401 - pytest fixture reuse
 from test_scoring_web import HEADERS
 
-from coastwise import defect_importance, forecasting, live_analysis, web
+from coastwise import analysis_rows, defect_importance, forecasting, live_analysis, web
 
 STATIC = Path(web.__file__).with_name("static")
 RUN_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -67,7 +67,7 @@ def test_a_run_becomes_method_b_rows_with_one_grade_per_defect():
     rows = {r["id"]: r for r in dataset["rows"]}
     # The inspector's own code wins over the project grade; a row with neither is kept but left out.
     assert (rows["d1"]["grade"], rows["d2"]["grade"], rows["d3"]["grade"]) == (2, 2, None)
-    assert rows["d3"]["skip"] == "no inspector code and no project damage grade"
+    assert rows["d3"]["skip"] == "no supported inspector code or verified grade"
     assert rows["d4"]["grade"] is None and rows["d4"]["skip"] == "recorded as repaired"
     # The class comes from the defect type; the finding text is read only when the type says nothing.
     assert rows["d1"]["cls"] == "spall" and rows["d2"]["cls"] == "crack" and rows["d3"]["cls"] == "other"
@@ -77,7 +77,8 @@ def test_a_run_becomes_method_b_rows_with_one_grade_per_defect():
     report = dataset["reports"][0]
     assert report["key"] == "run-0f8fad5b" and report["title"] == "Harbor Wharf inspection 2021"
     assert report["inspections"] == [{"date": "2021"}]
-    assert "two places" in dataset["notes"][0]
+    assert any("Inspector codes supply 1" in text for text in dataset["notes"])
+    assert any("project rules supply 1" in text for text in dataset["notes"])
 
 
 def test_a_run_without_a_year_counts_from_the_run_year():
@@ -183,36 +184,36 @@ def test_a_saved_report_keeps_its_title_and_says_where_its_rows_come_from():
 
 def test_saved_reports_are_offered_only_when_their_rows_can_support_the_analysis():
     def rows(run_id, n, **grading):
-        return [dict(defect(i, "Pile 1", "Crack", **grading), run_id=run_id) for i in range(n)]
+        return [dict(defect(i, f"Pile {i}", "Crack", **grading), run_id=run_id) for i in range(n)]
 
     reports = [{"run_id": run_id, "report_name": name, "method": "A"}
                for run_id, name in (("a", "Graded"), ("b", "Few"), ("c", "Ungraded"), ("d", "Uniform"), ("e", "Empty"))]
     defects = [*rows("a", 30, grade=2), *rows("a", 5, severity="SV"), *rows("b", 4, grade=3), *rows("b", 2),
                *rows("c", 3), *rows("c", 2, grade=4, status="repaired"), *rows("d", 40, severity="MD (Moderate)")]
-    listed = {d["label"]: d for d in live_analysis.saved_datasets(reports, defects, "feature-importance")}
+    for report in reports:
+        selected = [d for d in defects if d["run_id"] == report["run_id"]]
+        report["grades"] = live_analysis.grade_summary(run_tables(selected)["tables"])
+    listed = {d["label"]: d for d in live_analysis.saved_datasets(reports, "feature-importance")}
     assert list(listed) == ["Graded", "Few", "Ungraded", "Uniform", "Empty"]
     assert listed["Graded"]["available"] and (listed["Graded"]["id"], listed["Graded"]["group"]) == ("saved:a", "saved")
-    assert listed["Graded"]["detail"] == "35 defect rows · 35 with a severity grade · saved Method A report"
-    assert listed["Few"]["reason"] == "only 4 of its 6 defect rows carry a severity grade (30 are needed)"
+    assert listed["Graded"]["detail"] == "35 defect rows · 35 eligible · saved Method A report"
+    assert listed["Few"]["reason"] == "4 of 6 eligible (30 are needed)"
     # A repaired defect is not a current condition, whatever grade it was given.
-    assert listed["Ungraded"]["reason"] == "none of its 5 defect rows carries a severity grade"
+    assert listed["Ungraded"]["reason"] == "no eligible grades among 5 defect rows"
     assert "same severity" in listed["Uniform"]["reason"]
     assert listed["Empty"]["reason"] == "no defect rows were extracted from it"
     assert not any(listed[name]["available"] for name in ("Few", "Ungraded", "Uniform", "Empty"))
     # The forecast needs one graded row, and no difference between grades.
-    forecast = {d["label"]: d["available"] for d in live_analysis.saved_datasets(reports, defects, "forecast")}
+    forecast = {d["label"]: d["available"] for d in live_analysis.saved_datasets(reports, "forecast")}
     assert forecast == {"Graded": True, "Few": True, "Ungraded": False, "Uniform": True, "Empty": False}
 
 
 def test_the_web_process_reads_grades_as_the_analyses_do():
-    # live_analysis keeps its own copies: the web process must not import numpy or pandas.
-    assert live_analysis.SEVERITY_GRADE == forecasting.SEVERITY_GRADE
-    assert live_analysis.SEVERITY_RE.pattern == forecasting.SEVERITY_RE.pattern
-    assert live_analysis.MIN_GRADED["feature-importance"] == defect_importance.MIN_ROWS
-    for raw in ("MN", "MD (Moderate)", "S (Severe)", "Rated MJ (major)", "Poor", "NR", ""):
-        coded = forecasting.grade_for(raw) or (live_analysis.SEVERITY_GRADE[m.group(1)]
-                                               if (m := live_analysis.CODE.search(raw)) else None)
-        assert live_analysis.row_grade({"severity": raw})[0] == coded, raw
+    assert analysis_rows.MIN_ROWS == defect_importance.MIN_ROWS
+    for raw, expected in (("MN", 1), ("MD (Moderate)", 2), ("S (Severe)", 4), ("Rated MJ (major)", 3),
+                          ("S", None), ("S (Satisfactory)", None), ("Poor", None), ("NR", None), ("", None)):
+        assert live_analysis.row_grade({"severity": raw})[0] == expected, raw
+        assert analysis_rows.code_grade(raw)[0] == expected, raw
 
 
 # --------------------------------------------------------------------------- web endpoints
@@ -269,10 +270,9 @@ def test_a_temporary_method_b_run_is_listed_and_forecast_on_demand(live_app):
     again = client.post("/api/analysis/forecast", headers=HEADERS, json={"dataset": "run:" + run}).json()
     assert again["id"] == job["id"] and again["status"] == "complete"
 
-    # One graded row cannot support a feature-importance model: the run ends with the reason.
-    job = run_analysis(client, "feature-importance", "run:" + run)
-    assert job["status"] == "failed" and "result" not in job
-    assert job["error"].startswith("Only 1 of this dataset's 1 defect rows carry a severity grade")
+    # Reject ineligible datasets before starting a process.
+    rejected = client.post("/api/analysis/feature-importance", headers=HEADERS, json={"dataset": "run:" + run})
+    assert rejected.status_code == 409 and "30 are needed" in rejected.json()["detail"]
     # Nothing about the temporary run was written outside its own temporary directory.
     assert not any(path.name != "workspace.sqlite3" for path in _durable.rglob("*") if path.is_file())
     assert not [p for p in manager.root.rglob("*") if "analysis" in p.name.lower()]
@@ -312,18 +312,18 @@ def test_published_datasets_run_live_and_bad_requests_are_refused(live_app):
 def test_saved_reports_are_listed_and_analyzed_for_everyone_signed_in(live_app):
     client, _manager, _durable, pdf = live_app
     saved = start(client, upload(client, pdf, private=False))  # saved to the shared library
-    assert wait(client, saved)["status"] == "complete"
+    wait_for_saved_run(client, saved)
     dataset = "saved:" + saved
     listed = client.get("/api/analysis/datasets", params={"kind": "feature-importance"}).json()["datasets"]
     assert [d["id"] for d in listed] == ["published:alameda", "published:berkeley", "published:dsny", dataset]
     entry = listed[-1]
     assert (entry["group"], entry["label"], entry["defects"], entry["graded"]) == ("saved", "private-inspection.pdf", 1, 1)
-    assert entry["detail"] == "1 defect rows · 1 with a severity grade · saved Method B report"
+    assert entry["detail"] == "1 defect rows · 1 eligible · saved Method B report"
     # One graded row cannot support a feature-importance model, so the menu does not offer the run.
     assert not entry["available"]
-    assert entry["reason"] == "only 1 of its 1 defect rows carry a severity grade (30 are needed)"
-    refused = run_analysis(client, "feature-importance", dataset)
-    assert refused["status"] == "failed" and refused["error"].startswith("Only 1 of this dataset's 1 defect rows")
+    assert entry["reason"] == "1 of 1 eligible (30 are needed)"
+    refused = client.post("/api/analysis/feature-importance", headers=HEADERS, json={"dataset": dataset})
+    assert refused.status_code == 409 and "30 are needed" in refused.json()["detail"]
 
     # The forecast needs one graded row. A saved report belongs to the shared library, not to one browser.
     stranger = TestClient(web.app)
@@ -394,8 +394,7 @@ def test_forecast_page_chooses_its_dataset_from_a_menu():
     assert page.index('id="datasetSelect"') < page.index('id="live-bar"') < page.index('id="page-body"')
     for group in ('"temporary"', '"advance"', '"published"'):
         assert group in script, group
-    # The forecast reads Method B datasets: saved Method A reports are not offered here.
-    assert '"saved"' not in script
+    assert '"saved"' in script and 'state.datasets = list;' in script
     # The structures forecast in advance show at once; the menu is fed by the list the shared script reads.
     assert "window.FORECAST_DATA" in script and "onDatasets:" in script
     assert "options.onDatasets(datasets)" in (STATIC / "live-results.js").read_text()
@@ -413,3 +412,79 @@ def test_forecast_page_warns_when_a_run_borrows_its_rates():
     assert "multi_year_tracks > 0" in script and '"notice-warning"' in script and '"alert"' in script
     assert 'id="rates-notice"' in (STATIC / "forecast" / "index.html").read_text()
     assert ".notice.notice-warning" in (STATIC / "forecast" / "style.css").read_text()
+
+
+def test_inactive_rows_cannot_return_via_raw_codes():
+    defects = graded_defects()
+    for status in ["repaired", "historical", "proposed"]:
+        defects.append(defect(status, "Pile 1", "Spall", severity="SV", status=status))
+    dataset = live_analysis.run_dataset(run_tables(defects))
+    assert len(forecasting.live_forecast(dataset)["assets"][0]["current_defects"]) == 80
+    table, excluded, _ = defect_importance.build_table(dataset["rows"])
+    assert len(table) == 80 and len(excluded) == 3
+
+
+def test_preflight_checks_both_elements_and_feature_variation():
+    for one, reason in ((True, "one element group"), (False, "no feature varies")):
+        rows = [defect(i, "Deck" if one else f"Deck {i}", "Crack", grade=1 + i % 2) for i in range(40)]
+        eligibility = live_analysis.grade_summary(run_tables(rows)["tables"])["default"]
+        assert reason in eligibility["feature-importance"] and not eligibility["forecast"]
+
+
+def test_all_estimates_require_opt_in_for_both_analyses():
+    defects = [dict(d, grading_status="estimated", findings_text_src="p12 ¶1") for d in graded_defects()]
+    run = run_tables(defects)
+    summary = live_analysis.grade_summary(run["tables"])
+    assert summary["estimated"] == 80 and summary["default"]["graded"] == 0
+    assert live_analysis.row_grade(dict(defects[0], findings_text_src=""), True)[0] is None
+    assert live_analysis.row_grade(dict(defects[0], temporal_status="repaired"), True)[0] is None
+    for kind in live_analysis.KINDS:
+        option = live_analysis.dataset_option(summary, kind)
+        assert not option["available"] and option["can_explore"]
+        assert live_analysis.dataset_option(summary, kind, True)["available"]
+    dataset = live_analysis.run_dataset(dict(run, include_estimates=True))
+    assert len(forecasting.live_forecast(dataset)["assets"][0]["current_defects"]) == 80
+    result = defect_importance.analyze_dataset(dataset, QUICK)["reports"][0]
+    assert result["n_analyzed"] == 80 and any("unverified model estimates" in note for note in result["notes"])
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_estimate_mode_is_explicit_and_has_separate_results(live_app, monkeypatch, private):
+    import test_method_a_one_shot_web as fixture
+    client, _, _, pdf = live_app
+    sample = fixture.payload()
+    second = dict(sample["defects"][0], kind="Corrosion", grade=3, rule_id="", grade_evidence=[])
+    sample["defects"].append(second)
+    monkeypatch.setattr(fixture, "payload", lambda: sample)
+    run_id = start(client, upload(client, pdf, private=private))
+    if private:
+        assert wait(client, run_id)["status"] == "complete"
+    else:
+        wait_for_saved_run(client, run_id)
+    dataset = ("run:" if private else "saved:") + run_id
+    url = "/api/analysis/forecast"
+    listed = client.get("/api/analysis/datasets?kind=forecast").json()["datasets"]
+    assert next(d for d in listed if d["id"] == dataset)["can_explore"]
+    for invalid in ["false", 1, None]:
+        assert client.post(url, headers=HEADERS, json={"dataset": dataset, "include_estimates": invalid}).status_code == 400
+    strict = run_analysis(client, "forecast", dataset)
+    expanded = finish(client, client.post(url, headers=HEADERS, json={
+        "dataset": dataset, "include_estimates": True}).json())
+    assert strict["status"] == expanded["status"] == "complete" and strict["id"] != expanded["id"]
+    assert strict["result"]["grading"]["sources"] == {"project": 1}
+    assert expanded["result"]["grading"]["sources"] == {"project": 1, "estimate": 1}
+    assert expanded["include_estimates"] and not strict["include_estimates"]
+    rows = expanded["result"]["assets"][0]["current_defects"]
+    assert len(rows) == 2 and {d["grade_source"] for d in rows} == {"estimate", "project"}
+    assert run_analysis(client, "forecast", dataset)["id"] == strict["id"]
+    row = next(r for r in client.get("/api/my-runs").json()["runs"] if r["id"] == run_id)
+    assert row["analyses"]["forecast"]["detail"].startswith("1 graded row")
+    assert row["grades"]["estimated"] == 1 and row["grades"]["default"]["graded"] == 1
+
+
+def test_saved_piles_with_generic_names_keep_distinct_element_ids():
+    defects = [defect(i, "concrete pile", "Crack", severity="MD", location=f"Pier 2 concrete pile {i}-G, tidal zone")
+               for i in [31, 32]]
+    rows = live_analysis.run_dataset(run_tables(defects))["rows"]
+    assert [r["el"] for r in rows] == ["Pier 2 concrete pile 31-G", "Pier 2 concrete pile 32-G"]
+    assert len({analysis_rows.position(r["el"])[2] for r in rows}) == 2

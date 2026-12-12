@@ -134,7 +134,11 @@ def test_numeric_grade_requires_registered_supported_rule(tmp_path, change):
 def test_grade_comes_from_inspector_code_then_checks_then_model(tmp_path, rating, grade, rule, expected):
     answer = payload()
     answer["defects"][0].update(rating=rating, grade=grade, rule_id=rule)
-    result, _ = run(tmp_path, answer)
+    text = None
+    if rating == "MD":
+        answer["evidence"][1]["quote"] = "Pile P6 has perforation rated MD."
+        text = "Harbor Wharf. Pile P6 is steel. Pile P6 has perforation rated MD."
+    result, _ = run(tmp_path, answer, text=text)
     tables = ma.to_tables(result)
     defect, = tables["defects"]
     assert (defect["grading_status"], defect["damage_grade"]) == expected
@@ -338,3 +342,128 @@ def test_steel_near_a_member_is_not_the_members_material(tmp_path, context_quote
 def test_perforation_wording(clause, found):
     from coastwise import method_a_rules as rules
     assert bool(rules.positive_clause(clause, rules.PERFORATION)) is found
+
+
+def test_structure_condition_is_not_a_defect_rating(tmp_path):
+    statement = 'These findings indicate a "Critical" condition for this structure.'
+    answer = payload()
+    answer["evidence"].append({"id": "overall", "page": 1, "quote": statement})
+    answer["defects"][0].update(rating="Critical", evidence=["e2", "overall"], grade=3, rule_id="")
+    result, _ = run(tmp_path, answer, text="Pile P6 is steel. Pile P6 has perforation. " + statement)
+    tables = ma.to_tables(result)
+    inspection, = tables["inspections"]
+    defect, = tables["defects"]
+    assert inspection["overall_condition"] == "Critical" and inspection["overall_condition_src"].startswith("p1 ")
+    assert defect["severity"] == "NR" and not defect["severity_src"] and defect["findings_text_src"]
+    assert not any(c["field"] == "severity" for c in tables["citations"])
+    assert any(c["field"] == "overall_condition" and c["row_id"] == inspection["inspection_id"]
+               and "Critical" in c["verified_quote"] for c in tables["citations"])
+    assert defect["analysis_grade"] is None and defect["grading_status"] == "estimated"
+    assert tables["manifest"][0]["grades"]["default"]["graded"] == 0
+
+
+@pytest.mark.parametrize("rating,legend,expected", [
+    ("MD", "", 2), ("S", "", None), ("S", "S = Satisfactory", None),
+    ("S", "S = Severe", 4), ("S (Severe)", "", 4), ("MD", "MD = Minor", None),
+])
+def test_only_supported_codes_and_legends_can_supply_the_grade(tmp_path, rating, legend, expected):
+    finding = f"Pile P6 has perforation rated {rating}."
+    answer = payload(finding)
+    text = f"Pile P6 is steel. {finding}"
+    if legend:
+        answer["evidence"].append({"id": "legend", "page": 1, "quote": legend})
+        answer["contexts"][0]["evidence"].append("legend")
+        text += " " + legend
+    answer["defects"][0].update(rating=rating, rating_scale=legend, grade=3, rule_id="")
+    result, _ = run(tmp_path, answer, text=text)
+    tables = ma.to_tables(result)
+    defect, = tables["defects"]
+    assert defect["analysis_grade"] == expected and defect["severity_src"]
+    assert defect["grading_status"] == ("mapped" if expected else "estimated")
+    assert bool(defect["severity_scale_src"]) == bool(legend)
+    if expected:
+        assert {c["field"] for c in tables["citations"] if c["evidence_id"] in defect["assessment_evidence"]} == (
+            {"severity", "severity_scale"} if legend else {"severity"})
+    if rating == "S" and not expected:
+        assert any(r["code"] == "ambiguous_code" for r in tables["review"])
+
+
+def test_unsubstantiated_code_cannot_override_a_verified_rule(tmp_path):
+    answer = payload()
+    answer["defects"][0].update(rating="MD")
+    result, _ = run(tmp_path, answer)
+    defect, = ma.to_tables(result)["defects"]
+    assert defect["analysis_grade"] == 4 and defect["grading_status"] == "graded"
+    assert not defect["severity_src"] and defect["findings_text_src"]
+    assert defect["rating_association"] == "unresolved"
+
+
+def test_overall_ratings_respect_selected_pages_and_conflicts(tmp_path):
+    pdf = make_pdf(tmp_path / "test.pdf", ["Overall condition: Good.", "Overall condition: Poor."])
+    empty = {"evidence": [], "contexts": [], "defects": [], "limitations": []}
+    for folder, pages, rating in [("sample", [2], "Poor"), ("whole", None, "NR")]:
+        result = asyncio.run(ma.run_report(pdf, "test", tmp_path / folder, ma.OneShotConfig(),
+                                           client=Fake(empty), body_pages=pages))
+        tables = ma.to_tables(result)
+        assert tables["inspections"][0]["overall_condition"] == rating
+        if pages is None:
+            assert len(tables["manifest"][0]["structure_ratings"]) == 2
+            assert any(r["code"] == "review_structure_scope" for r in tables["review"])
+
+
+@pytest.mark.parametrize("origin,component,source,expected", [
+    ("table_row", "PIER 2 pile 74.2-G BAT",
+     "[TABLE ROW] STRUCTURE: PIER 2; PILE: 74.2-G BAT; RATING: MD; DESCRIPTION: MN RND", "MD"),
+    ("form_mark", "concrete-encased timber plumb pile, bent 352 row C",
+     "[FORM MARK] Bent 352, Pile C: X marked under MJ (form codes NI, ND, MN, MD, MJ, SV)", "MJ"),
+    ("form_mark", "concrete-encased timber plumb pile, bent 352 row A",
+     "[FORM MARK] Bent 352, Pile C: X marked under MJ (form codes NI, ND, MN, MD, MJ, SV)", ""),
+    ("table_row", "PIER 2 pile 74.2-G BAT",
+     "[TABLE ROW] STRUCTURE: PIER 2; PILE: 74.2-A BAT; RATING: MD; DESCRIPTION: MN RND", ""),
+    ("table_row", "PIER 2 pile 74.2-G BAT",
+     "[TABLE ROW] STRUCTURE: PIER 2; PILE: 74.2-G BAT; RATING: NR; DESCRIPTION: MN RND", ""),
+])
+def test_layout_column_and_member_take_precedence_over_incidental_codes(tmp_path, origin, component, source, expected):
+    # Simulate a model incorrectly copying MN from a legend or description.
+    answer = payload(source, component=component)
+    answer["defects"][0].update(rating="MN", grade=4, rule_id="")
+    result, _ = run(tmp_path, answer, text=source)
+    evidence = next(e for e in result["evidence"] if e["quote"] == source)
+    assert evidence["verified"]
+    evidence["origin"] = origin
+    tables = ma.to_tables(result)
+    defect, = tables["defects"]
+    if expected:
+        assert defect["severity"] == expected and defect["grading_status"] == "mapped"
+        assert defect["analysis_grade"] == {"MD": 2, "MJ": 3}[expected]
+        citation, = [c for c in tables["citations"] if c["field"] == "severity"]
+        assert citation["verified_quote"] == source
+    else:
+        assert defect["rating_association"] == "unresolved" and not defect["severity_src"]
+        assert defect["analysis_grade"] is None
+
+
+def test_legacy_report_recovers_overall_rating_only_from_its_own_reader_output(tmp_path):
+    from coastwise.extraction_workspace import saved_upload
+    result, _ = run(tmp_path, text="Pile P6 is steel. Pile P6 has perforation. Overall condition: Critical.")
+    directory = tmp_path / "run"
+    result.pop("structure_ratings")
+    original = json.dumps(result)
+    (directory / "result.json").write_text(original)
+    for sha, expected in [(result["input_sha256"], "Critical"), ("unrelated", "NR")]:
+        reader = json.loads((directory / "input.json").read_text())
+        reader["input_sha256"] = sha
+        (directory / "input.json").write_text(json.dumps(reader))
+        tables = saved_upload.__wrapped__("legacy", directory, 0, 0)
+        assert tables["inspections"][0]["overall_condition"] == expected
+        assert (directory / "result.json").read_text() == original
+
+
+def test_saved_pile_cell_uses_exact_location_and_ignores_rounding_code():
+    quote = "31-G\nMD\nCHEM DET\nMN RND\nMid-water"
+    evidence = {"e": {"verified": True, "quote": quote, "paragraph_text": quote + "\n31-H\nMJ"}}
+    context = {"component": "concrete pile", "evidence": []}
+    raw = {"rating": "MD", "rating_scale": "", "location": "Pier 2 concrete pile 31-G", "evidence": ["e"]}
+    assert ma._rating_refs(raw, context, evidence)[1] == ["e"]
+    assert not ma._rating_refs(dict(raw, rating="MN"), context, evidence)[1]
+    assert not ma._rating_refs(dict(raw, location="Pier 2 concrete pile 31-G.5"), context, evidence)[1]

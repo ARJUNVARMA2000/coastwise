@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 from test_client_role import CLIENT, TEAM, signed  # noqa: F401 - pytest fixture reuse
-from test_incognito import private_app, start, upload, wait  # noqa: F401 - pytest fixture reuse
+from test_incognito import private_app, start, upload, wait, wait_for_saved_run  # noqa: F401 - pytest fixture reuse
 from test_live_analysis import live_app, method_b_run, run_analysis  # noqa: F401 - pytest fixture reuse
 from test_scoring_web import HEADERS, setup_web
 
@@ -27,17 +27,6 @@ def listed(client):
 
 def uploaded_runs(client):
     return [r for r in listed(client) if not r["id"].startswith("published:")]
-
-
-def wait_for_saved_run(client, run_id):
-    assert wait(client, run_id)["status"] == "complete"
-    # My Runs reads the durable index, which the worker updates after the job status.
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if any(r["id"] == run_id and r["status"] == "complete" for r in uploaded_runs(client)):
-            return
-        time.sleep(0.01)
-    raise AssertionError(f"Completed run {run_id} did not reach the shared library")
 
 
 def test_published_method_b_library_is_the_same_for_team_and_clients(signed):  # noqa: F811
@@ -96,18 +85,17 @@ def test_a_temporary_run_is_listed_with_a_link_for_every_cell(live_app):  # noqa
     reports = client.get("/api/extraction", params={"private": run}).json()["reports"]
     assert [r["inspection_id"] for r in reports] == ["report:" + run]
 
-    # Both analyses can be run from the row, and the row then says what each one holds.
+    # Check eligibility before the user starts a job.
     assert {kind: (cell["state"], cell["href"]) for kind, cell in row["analyses"].items()} == {
         "forecast": ("not_run", f"/forecast/?dataset=run%3A{run}"),
-        "feature-importance": ("not_run", f"/feature-importance/?dataset=run%3A{run}")}
+        "feature-importance": ("unavailable", None)}
     assert run_analysis(client, "forecast", "run:" + run)["status"] == "complete"
-    assert run_analysis(client, "feature-importance", "run:" + run)["status"] == "failed"
     cells = uploaded_runs(client)[0]["analyses"]
     assert cells["forecast"]["state"] == "ready" and cells["forecast"]["detail"] == "1 graded row · 1 area scored"
     assert cells["forecast"]["finished_at"] >= before
-    assert cells["feature-importance"]["state"] == "failed"
-    assert cells["feature-importance"]["detail"].startswith("Only 1 of this dataset's 1 defect rows carry a severity grade")
-    assert cells["feature-importance"]["href"] == f"/feature-importance/?dataset=run%3A{run}"
+    assert cells["feature-importance"]["state"] == "unavailable"
+    assert "30 are needed" in cells["feature-importance"]["detail"]
+    assert cells["feature-importance"]["href"] is None
 
     # Another browser is shown neither the row nor the PDF.
     stranger = TestClient(web.app)
@@ -131,12 +119,12 @@ def test_saved_library_runs_are_listed_for_everyone_as_method_b(private_app):  #
     assert client.get(f"/api/extraction/inspections/report:{first}").status_code == 200
     shown = client.get(row["pdf"]["href"])
     assert shown.status_code == 200 and shown.headers["content-disposition"] == 'inline; filename="private-inspection.pdf"'
-    # One graded row is too few for feature importance, and the forecast leaves saved reports out: both say so.
+    # One graded row permits forecasting only.
     cells = row["analyses"]
     assert (cells["feature-importance"]["state"], cells["feature-importance"]["href"]) == ("unavailable", None)
-    assert cells["feature-importance"]["detail"] == "Only 1 of its 1 defect rows carry a severity grade (30 are needed)"
+    assert cells["feature-importance"]["detail"] == "1 of 1 eligible (30 are needed)"
     assert (cells["forecast"]["state"], cells["forecast"]["href"], cells["forecast"]["detail"]) == (
-        "unavailable", None, "The forecast does not run on saved reports")
+        "not_run", f"/forecast/?dataset=saved%3A{first}", "1 eligible")
     assert [r["id"] for r in uploaded_runs(TestClient(web.app))] == [first], "the shared library is the same for every browser"
 
     # A second saved run of the same PDF takes its place in the library; the first stays in the history.
@@ -168,6 +156,11 @@ def test_a_client_sign_in_sees_the_library_reports_it_can_open_and_no_more(signe
     assert client.get("/api/my-runs").status_code == 401
 
 
+def grade_counts(n, graded, reason=""):
+    mode = {"graded": graded, "feature-importance": reason, "forecast": reason if not graded else ""}
+    return {"total": n, "default": mode, "exploratory": mode}
+
+
 def test_a_row_says_why_a_cell_leads_nowhere(tmp_path):
     run = "0f8fad5b-d9cb-469f-a165-70867728950e"
     job = {"id": run, "filename": "Quay.pdf", "pages": 3, "method": "B", "extraction_mode": "method_a_one_shot",
@@ -175,7 +168,8 @@ def test_a_row_says_why_a_cell_leads_nowhere(tmp_path):
 
     def row(status, shown=False, analyses=None, **extra):
         return web.my_run_row({**job, "status": status, **extra}, temporary=True, directory=tmp_path, shown=shown,
-                              hidden_reason="This run produced no result tables", analyses=analyses)
+                              hidden_reason="This run produced no result tables", analyses=analyses,
+                              grades=grade_counts(7, 7, "too few grades"))
 
     running = row("running", stage="Reading page 2 of 3")
     assert running["timestamp"] == 1_800_000_000.0 and running["pdf"]["href"] is None  # no source.pdf in tmp_path
@@ -195,7 +189,7 @@ def test_a_row_says_why_a_cell_leads_nowhere(tmp_path):
         "forecast": SimpleNamespace(status="running", stage="Fitting the rates", error="", result=None, finished_at=None)})
     assert partial["dataset"]["state"] == "ready" and partial["dataset"]["detail"] == "Some pages were not extracted"
     assert (partial["analyses"]["forecast"]["state"], partial["analyses"]["forecast"]["detail"]) == ("running", "Fitting the rates")
-    assert partial["analyses"]["feature-importance"]["state"] == "not_run"
+    assert partial["analyses"]["feature-importance"]["state"] == "unavailable"
 
 
 def test_a_saved_run_with_enough_graded_rows_links_to_feature_importance(tmp_path):
@@ -205,13 +199,13 @@ def test_a_saved_run_with_enough_graded_rows_links_to_feature_importance(tmp_pat
 
     def row(**extra):
         return web.my_run_row(job, temporary=False, directory=tmp_path, shown=True,
-                              importance={"available": True, "reason": ""}, **extra)
+                              grades=grade_counts(376, 300), **extra)
 
     fresh = row()
     assert (fresh["kept"], fresh["method"]["label"], fresh["timestamp"]) == ("library", "Method A", 1_800_000_000.0)
     assert fresh["analyses"]["feature-importance"] == {
-        "state": "not_run", "href": f"/feature-importance/?dataset=saved%3A{run}", "detail": "", "finished_at": None}
-    assert fresh["analyses"]["forecast"]["state"] == "unavailable"
+        "state": "not_run", "href": f"/feature-importance/?dataset=saved%3A{run}", "detail": "300 eligible", "finished_at": None}
+    assert fresh["analyses"]["forecast"]["state"] == "not_run"
     done = SimpleNamespace(status="complete", stage="Results ready", error="", finished_at=1_800_000_100.0, result={
         "reports": [{"n_analyzed": 80, "models": {"all": {"importance": [{"group": "Measurements"}]}}}]})
     ready = row(analyses={"feature-importance": done})["analyses"]["feature-importance"]
@@ -219,9 +213,15 @@ def test_a_saved_run_with_enough_graded_rows_links_to_feature_importance(tmp_pat
         "ready", "80 rows analyzed · strongest: Measurements", 1_800_000_100.0)
     # The manifest's method is used when the run record has none.
     assert row(method="B")["method"]["href"] == "/method-b/"
-    refused = web.my_run_row(job, temporary=False, directory=tmp_path, shown=True, importance={
-        "available": False, "reason": "none of its 376 defect rows carries a severity grade"})
+    refused = web.my_run_row(job, temporary=False, directory=tmp_path, shown=True,
+                              grades=grade_counts(376, 0, "none of its 376 defect rows carries a severity grade"))
     assert refused["analyses"]["feature-importance"]["detail"] == "None of its 376 defect rows carries a severity grade"
+    grades = grade_counts(112, 0, "no eligible grades")
+    grades["exploratory"] = {"graded": 112, "forecast": "", "feature-importance": ""}
+    options = web.my_run_row(job, temporary=False, directory=tmp_path, shown=True, grades=grades)["analyses"]
+    for kind, choice in options.items():
+        assert choice["state"] == "explore"
+        assert choice["href"] == f"/{kind}/?dataset=saved%3A{run}&estimates=1"
 
 
 def test_result_summaries_say_what_an_analysis_holds():
