@@ -16,15 +16,21 @@ async function api(url, options = {}) {
   const response = await fetch(url, {...options, headers: {...options.headers, 'X-Coastwise-Request':'1'}});
   if (!response.ok) {
     let detail; try { detail = (await response.json()).detail; } catch { detail = `Request failed (${response.status})`; }
-    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+    throw Object.assign(new Error(typeof detail === 'string' ? detail : JSON.stringify(detail)), {status: response.status});
   }
   return response.json();
 }
 function error(message) { $('formError').textContent = message; $('formError').hidden = !message; }
+function missingRun(id) {
+  sessionStorage.removeItem('coastwise-method-a-' + id);
+  sessionStorage.removeItem('coastwise-method-a-pending');
+  location.replace('/?new=1&missing=1');
+}
 function temporaryMode() { return $('storageMode').value === 'temporary'; }
 
 function setBusy(value) {
   busy = value;
+  $('deletePrivate').textContent = value ? 'Cancel and delete' : 'Delete now';
   for (const id of ['workflow', 'newRun', 'newAssessment', 'removeFile']) $(id).disabled = value;
   for (const id of ['preview', 'extract']) $(id).disabled = value || !uploadId;
   $('fileInput').disabled = value || !settings || (temporaryMode() && !settings.incognito_available);
@@ -106,16 +112,26 @@ async function start(preview) {
   $('progressText').textContent = preview ? 'Preparing source preview…' : 'Extracting findings and provisional grades…';
   $('progressCount').textContent = '';
   try {
-    const job = await api(`/api/runs/${uploadId}`,{method:'POST',body:form}); runId = job.id;
+    // The server replaces a temporary upload ID with a new run ID.
+    $('deletePrivate').disabled = true;
+    const source = uploadId;
+    const job = await api(`/api/runs/${source}`,{method:'POST',body:form});
+    $('deletePrivate').disabled = false;
+    if (source !== uploadId) return;
+    runId = job.id;
     if (job.incognito && !preview) uploadId = runId;
     const timing=JSON.parse(sessionStorage.getItem('coastwise-method-a-pending')||'{}');
     sessionStorage.setItem('coastwise-method-a-'+runId,JSON.stringify({...timing,runId}));
     sessionStorage.removeItem('coastwise-method-a-pending');
     history.replaceState(null,'',`?run=${encodeURIComponent(runId)}`);
     await poll();
-  } catch (e) { error(e.message); $('progressPanel').hidden = true; $('emptyState').hidden = false; setBusy(false); }
+  } catch (e) {
+    $('deletePrivate').disabled = false;
+    if (e.status === 404 && uploadId) return missingRun(uploadId);
+    error(e.message); $('progressPanel').hidden = true; $('emptyState').hidden = false; setBusy(false); }
 }
 async function poll(expectedId=runId) {
+  if (!expectedId || expectedId !== runId) return;
   try {
     const job = await api(`/api/runs/${expectedId}`);
     if(expectedId!==runId)return;
@@ -144,7 +160,11 @@ async function poll(expectedId=runId) {
       currentReportRow=allLibraryRows.find(r=>r.id===expectedId)||null;
       if(libraryVisible)await refreshLibrary();else renderResult(job);
     }
-  } catch(e) { error(e.message); setBusy(false); $('progressPanel').hidden = true; }
+  } catch(e) {
+    if (expectedId !== runId) return;
+    if (e.status === 404) return missingRun(expectedId);
+    error(e.message); setBusy(false); $('progressPanel').hidden = true;
+  }
 }
 function renderResult(job) {
   setWorkspaceView('assessment');
@@ -246,7 +266,15 @@ async function discardPrivate(){
 }
 async function clear(){if(busy)return;try{await discardPrivate();}catch(e){error(e.message);return;}savedOpenSequence++;clearBulkSelection();hideLibrary();uploadId=null;runId=null;privateUpload=false;$('privateNotice').hidden=true;currentReportRow=null;history.replaceState(null,'','?new=1');$('fileInput').value='';$('fileCard').hidden=true;$('dropzone').hidden=false;clearResults();setWorkspaceView('new');$('storageMode').value='temporary';$('model').value=METHOD_A_MODEL;configureStorage();setBusy(false);updateBulkButton();error('');$('workspaceTitle').textContent='Upload report';}
 $('deletePrivate').onclick=async()=>{
-  try{await discardPrivate();busy=false;await clear();}catch(e){error(e.message);}
+  if (!privateUpload) return;
+  $('deletePrivate').disabled = true;
+  try {
+    await discardPrivate();
+    privateUpload = false;
+    busy = false;
+    await clear();
+  } catch (e) { error(e.message); }
+  finally { $('deletePrivate').disabled = false; }
 };
 $('newRun').onclick=clear; $('removeFile').onclick=clear;
 $('newAssessment').onclick=e=>{e.preventDefault();clear();};
@@ -282,6 +310,10 @@ $('model').onchange = configureStorage;
     else {
       setBusy(false);
       setWorkspaceView('new');
+      if (params.get('missing')) {
+        history.replaceState(null, '', '?new=1');
+        error('This run is no longer available. Check My Runs or upload the report again.');
+      }
     }
   } catch (e) {
     setWorkspaceView('new');
@@ -318,5 +350,5 @@ async function openSavedRun(saved,tab=null){
   if(sequence!==savedOpenSequence)return;
   if(tab&&currentResult&&[...$('resultTabs').querySelectorAll('[data-tab]')].some(el=>el.dataset.tab===tab)){activeTab=tab;renderTab();}
   window.scrollTo(0,0);
-  }catch(e){if(sequence!==savedOpenSequence)return;clearResults();$('emptyState').hidden=true;$('failurePanel').hidden=false;$('failureMessage').textContent=e.message;setBusy(false);}
+  }catch(e){if(sequence!==savedOpenSequence)return;if(e.status===404)return missingRun(saved);clearResults();$('emptyState').hidden=true;$('failurePanel').hidden=false;$('failureMessage').textContent=e.message;setBusy(false);}
 }

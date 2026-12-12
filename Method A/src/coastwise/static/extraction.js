@@ -15,6 +15,15 @@ function scopedUrl(url) {
 
 async function getJson(url) {
   const response = await fetch(scopedUrl(url), {headers: {'X-Coastwise-Request': '1'}});
+  if (privateRun && response.status === 404) {
+    // A missing citation or file does not mean that the run itself expired.
+    const {detail} = await response.json().catch(() => ({}));
+    if (detail === 'Private run unavailable or expired' || url === '/api/runs/' + encodeURIComponent(privateRun)) {
+      sessionStorage.removeItem('coastwise-method-a-' + privateRun);
+      location.replace('/?new=1&missing=1');
+      throw new Error('This temporary run is no longer available.');
+    }
+  }
   if (!response.ok) throw new Error(response.status === 401 ? 'Sign in to the workspace first.' : `Request failed (${response.status})`);
   return response.json();
 }
@@ -126,7 +135,7 @@ const gradeLabel = d => d.damage_grade
   : (STATUSES[d.grading_status] || 'Uncertain');
 const gradeBadge = d => `<span class="x-grade" data-grade="${esc(d.damage_grade || d.grading_status)}" data-basis="${esc(d.grading_status)}">${esc(gradeLabel(d))}</span>`;
 const reportRating = d => reported(d.severity) && (!d.rating_scope || d.rating_scope === 'defect')
-  ? esc(d.severity) : '<span class="x-missing">Not reported</span>';
+  ? esc(d.severity) + (['unresolved', 'conflict'].includes(d.rating_association) ? '<small class="x-scale">Needs review</small>' : '') : '<span class="x-missing">Not reported</span>';
 const originLabel = i => i.origin === 'replay' ? 'Graded replay' : i.origin === 'upload' ? 'Uploaded' : 'Historical extraction';
 
 function defectUrl(id) {
@@ -162,26 +171,40 @@ function coverageNotice(i, m) {
   const allPages = selectedSet.size === Number(i.pdf_pages) &&
     Array.from({length: Number(i.pdf_pages)}, (_, n) => n + 1).every(page => selectedSet.has(page));
   const selectionOnly = selected.length > 0 && !allPages;
-  const lowText = list(m.low_text_pdf_pages);
-  const context = list(m.context_pdf_pages);
-  const partial = i.coverage !== 'complete' || lowText.length;
-  let title = allPages ? `All ${i.pdf_pages} PDF pages in scope` : selectionOnly
-    ? `Selected findings pages ${ranges(selected)} of ${i.pdf_pages}`
-    : i.coverage === 'complete' ? `All ${i.pdf_pages} PDF pages in scope`
-    : i.document_kind === 'reference_only' ? 'Reference document · no defect extraction'
-    : `Partial coverage · ${i.pdf_pages}-page PDF`;
-  if (selectionOnly && !['sample_complete', 'complete'].includes(i.coverage)) title += ' · incomplete extraction';
-  if (allPages && !['sample_complete', 'complete'].includes(i.coverage)) title += ' · incomplete extraction';
-  const notes = [
-    selectionOnly ? 'Defect counts apply to this selection.' : '',
-    context.length ? `Context pages ${ranges(context)}.` : '',
-    lowText.length ? `Low or no native text on pages ${ranges(lowText)}.` : '',
-    m.failed_pages ? `Failed pages ${ranges(String(m.failed_pages).split(',').map(Number))}.` : '',
-    list(m.body_coverage_gaps).length ? 'See review notes for extraction gaps.' : '',
-    i.pdf_available ? '' : 'Source PDF unavailable on this server.',
-  ];
-  return `<div class="x-coverage ${partial ? 'x-coverage-partial' : ''}">
-    <strong>${esc(title)}</strong><span>${esc(notes.filter(Boolean).join(' '))}</span></div>`;
+  const scans = list(m.ocr_skipped);
+  const skipped = new Set(scans.map(s => s.page));
+  const lowText = list(m.low_text_pdf_pages).filter(n => !skipped.has(n));
+  const missed = list(m.missed_pages);
+  const gaps = list(m.body_coverage_gaps);
+  const partial = i.coverage === 'partial' || scans.length || missed.length || lowText.length || gaps.length || m.failed_pages;
+  const title = i.document_kind === 'reference_only' ? 'Reference document · no defect extraction'
+    : partial ? 'Partial extraction' : selectionOnly ? 'Selected pages only' : 'Extraction results';
+  const notes = [];
+  if (selectionOnly) {
+    notes.push('Selected PDF pages ' + ranges(selected) + ' of ' + i.pdf_pages + '.');
+    const outside = list(m.excluded_pages);
+    if (outside.length) notes.push('Outside your selection · PDF pages ' + ranges(outside));
+  }
+  if (Array.isArray(m.processed_pages)) {
+    const complete = m.processed_pages.filter(n => !skipped.has(n));
+    notes.push(complete.length + (complete.length === 1 ? ' PDF page processed' : ' PDF pages processed') + (complete.length ? ' · ' + ranges(complete) : ''));
+  }
+  const reasons = new Map();
+  function group(reason, pages) {
+    if (!reasons.has(reason)) reasons.set(reason, []);
+    reasons.get(reason).push(...pages);
+  }
+  for (const s of scans) group('OCR skipped · ' + s.reason, [s.page]);
+  for (const gap of gaps) group('Extraction failed · ' + gap.message, gap.pages || []);
+  if (!gaps.length && m.failed_pages) notes.push('Extraction failed · PDF pages ' + m.failed_pages);
+  if (list(m.context_pdf_pages).length) notes.push('Context only · PDF pages ' + ranges(m.context_pdf_pages));
+  for (const [reason, pages] of reasons) notes.push(reason + (pages.length ? ' · PDF pages ' + ranges(pages) : ''));
+  if (lowText.length) notes.push('Low or no readable text · PDF pages ' + ranges(lowText));
+  if (list(m.partially_processed_pages).length) notes.push('Partially processed · PDF pages ' + ranges(m.partially_processed_pages));
+  if (missed.length) notes.push('Incomplete or missing · PDF pages ' + ranges(missed));
+  if (!i.pdf_available) notes.push('Source PDF unavailable on this server.');
+  return `<div class="x-coverage ${partial || selectionOnly ? 'x-coverage-partial' : ''}" role="status">
+    <strong>${title}</strong>${notes.map(n => '<span>' + esc(n) + '</span>').join('')}</div>`;
 }
 
 function downloadLinks(inspection) {
@@ -220,13 +243,40 @@ async function recordReadyTime() {
   const processing = Math.max(0, (readyAt - timing.processingStartedAt) / 1000);
   const upload = timing.uploadStartedAt ? Math.max(0, (readyAt - timing.uploadStartedAt) / 1000) : null;
   const complete = current.inspection.coverage === 'complete' && !['partial', 'failed'].includes(current.inspection.grading_status);
-  target.textContent = `${complete ? 'Complete graded table ready' : 'Partial table available · completion target not met'} · ${upload == null ? '' : 'upload to table ' + duration(upload) + ' · '}processing to table ${duration(processing)}. Includes table rendering, ready downloads and any wait before starting.${usage}`;
+  target.textContent = `${complete ? 'Complete graded table ready' : 'Results available · review grades and coverage'} · ${upload == null ? '' : 'upload to table ' + duration(upload) + ' · '}processing to table ${duration(processing)}. Includes table rendering, ready downloads and any wait before starting.${usage}`;
   if (timing.readyAt) return;
   try { sessionStorage.setItem('coastwise-method-a-' + run, JSON.stringify({...timing, readyAt})); } catch { /* Timing remains visible if browser storage is unavailable. */ }
   const payload = {processing_elapsed_seconds: processing, ...(upload == null ? {} : {upload_elapsed_seconds: upload})};
   fetch(`/api/runs/${encodeURIComponent(run)}/ready`, {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-Coastwise-Request': '1'}, body: JSON.stringify(payload),
   }).catch(() => {});
+}
+
+function gradingSummary(inspection, manifest) {
+  const g = manifest.grades;
+  if (!g) return '';
+  const ratings = (manifest.structure_ratings || []).map(r =>
+    `<span><strong>Structure rating · ${esc(r.condition)}</strong> ${chips('p' + r.page + ' ¶' + r.paragraph,
+      inspection.inspection_ids?.[0] || inspection.inspection_id, 'overall_condition')}</span>`);
+  const counts = [[g.mapped, 'Inspector code'], [g.graded, 'Verified rule'],
+    [g.estimated, 'Model estimate'], [g.ungraded, 'Ungraded']];
+  const excluded = Object.entries(g.default.excluded).map(([why, n]) => esc(n) + ' ' + esc(why));
+  const dataset = new URLSearchParams({dataset: (privateRun ? 'run:' : 'saved:') + manifest.run_id});
+  const analyses = [['feature-importance', 'Feature importance'], ['forecast', 'Forecast']].map(([kind, name]) => {
+    const why = g.default[kind], withEstimates = why && !g.exploratory[kind];
+    const title = !why || withEstimates
+      ? `<a href="/${kind}/?${dataset}${withEstimates ? '&amp;estimates=1' : ''}">${name}${withEstimates ? ' · Run with estimates' : ''}</a>` : name;
+    const detail = withEstimates ? g.exploratory.graded + ' eligible with estimates' : why || g.default.graded + ' eligible';
+    return `<span>${title} · ${esc(detail)}</span>`;
+  });
+  return `<section class="x-grade-summary" aria-label="Grade sources and analysis eligibility">
+    ${ratings.join(' ')}
+    <span>NR means no defect rating was extracted. Structure ratings apply to the whole structure.</span>
+    <div class="x-sources">${counts.map(([n, label]) => `<span><b>${esc(n)}</b> ${label}</span>`).join('')}</div>
+    <strong>${esc(g.default.graded)} of ${esc(g.total)} rows eligible without model estimates</strong>
+    ${excluded.length ? '<span>Excluded · ' + excluded.join(' · ') + '</span>' : ''}
+    ${analyses.join('')}
+  </section>`;
 }
 
 function renderInspection(tab) {
@@ -237,7 +287,7 @@ function renderInspection(tab) {
     ['Repairs since last inspection', 'repairs_since_last'], ['Urgency', 'urgency']];
   const counts = {components: observations.length, defects: defects.length, notes: review.length};
   const options = values => [...new Set(values.filter(Boolean))].sort().map(v => [v, v]);
-  const grading = {failed: 'Grading failed. Extracted defects are available.', partial: 'Some assessments could not be completed.',
+  const grading = {failed: 'Grading failed. Extracted defects are available.', partial: 'Some grades are estimated or unavailable. Review the breakdown above.',
     legacy_ungraded: 'Historical extraction · project grading unavailable.'};
   $('x-main').innerHTML = `<div class="x-inspection-head"><div>
     <p class="eyebrow">${esc(i.report_year || 'Undated')} ${i.report_scope ? 'report' : 'inspection'} · ${originLabel(i)}</p>
@@ -246,21 +296,16 @@ function renderInspection(tab) {
     <p class="x-date">Inspection date ${reported(i.inspection_date) ? esc(i.inspection_date) : 'not captured'}
       ${chips(i.inspection_date_src, i.inspection_id, 'inspection_date')}</p></div>
     ${downloadLinks(i.inspection_id)}</div>
-    ${Array.isArray(manifest.processed_pages) ? `<div class="x-coverage">
-      <strong>${defects.length === 0 ? 'No findings found' : 'Extraction results'}</strong>
-      <span>${manifest.coverage === 'partial' ? 'Partial extraction · ' : ''}${manifest.processed_pages.length} ${manifest.processed_pages.length === 1 ? 'page' : 'pages'} processed (PDF ${esc(ranges(manifest.processed_pages))}).
-      ${manifest.missed_pages?.length ? 'Pages without complete extraction ' + esc(ranges(manifest.missed_pages)) + '.' : ''}
-      ${manifest.partially_processed_pages?.length ? 'Partially processed pages ' + esc(ranges(manifest.partially_processed_pages)) + '.' : ''}
-      ${manifest.failed_pages ? 'Failed chunks on PDF pages ' + esc(manifest.failed_pages) + '.' : ''}</span>
-      ${manifest.body_coverage_gaps?.length ? '<span>' + esc(manifest.body_coverage_gaps[0].message) + '</span>' : ''}
-      <span>Model returned · ${esc(manifest.model_returned?.join(', ') || 'Unreported')} · ${esc(manifest.reasoning_effort)} reasoning</span></div>` : ''}
+    ${coverageNotice(i, manifest)}
+    ${defects.length === 0 ? '<p>No findings found in the processed content.</p>' : ''}
+    ${gradingSummary(i, manifest)}
     <p class="message" id="x-route-error" role="alert" hidden></p>
     <details class="x-report-facts"><summary>Report details</summary>
-      ${coverageNotice(i, manifest)}
+      <span>Model returned · ${esc(manifest.model_returned?.join(', ') || 'Unreported')} · ${esc(manifest.reasoning_effort)} reasoning</span>
       ${publicationNotice([...(data.release?.warnings || []), ...list(manifest.publication_warnings)], 'Processing notes', true)}
       <div class="x-inspection-meta">${grading[i.grading_status] || (i.origin === 'dataset' ? grading.legacy_ungraded : '')}</div>
       <p class="x-timing" id="x-ready-time" role="status"></p>
-      <dl class="x-facts">${facts.map(([name, f]) => `<div><dt>${name}</dt><dd>${cell(i, f, i.inspection_id)}</dd></div>`).join('')}</dl>
+      <dl class="x-facts">${facts.map(([name, f]) => `<div><dt>${name}</dt><dd>${cell(i, f, i.inspection_ids?.[0] || i.inspection_id)}</dd></div>`).join('')}</dl>
       ${list(i.scoped_conditions).map(r => `<p>${esc(humanize(r.scope))} condition · ${esc(r.scope_name || r.name || r.section || '')} · ${esc(r.condition)}</p>`).join('')}
     </details>
     <nav class="x-tabs" aria-label="Inspection views">${TABS.map(([t, name]) =>
@@ -392,6 +437,7 @@ function renderDefect(d) {
   const passages = [...grouped.values()].sort((a, b) => order(a) - order(b));
   const definitions = list(d.rating_scale_definitions);
   const criteria = [
+    ['Default analysis', d.analysis_exclusion || (d.analysis_grade ? 'Uses grade ' + d.analysis_grade : '')],
     ['Assessment basis', humanize(d.assessment_basis)],
     ['Rule applied', d.assessment_rule],
     ['Confidence', humanize(d.assessment_confidence)],
@@ -408,7 +454,7 @@ function renderDefect(d) {
       <section><h3>Project damage grade</h3><p>${gradeBadge(d)}</p></section>
     </div>
     ${parent}
-    ${d.rating_association === 'unresolved' || d.rating_association === 'conflict' ? '<p class="x-note">Rating applicability needs source review.</p>' : ''}
+    ${(reported(d.severity) && d.rating_association === 'unresolved') || d.rating_association === 'conflict' ? '<p class="x-note">Rating applicability needs source review.</p>' : ''}
     ${definitions.map((rule, n) => `<div class="x-definition"><b>${esc(rule.scale_name)} · ${esc(rule.scale_label)}</b>
       <p>${esc(rule.scale_definition)}</p>${evidence.filter(c => c.field === `rating_scale_definition_${n + 1}`).map(c => sourceButton(c)).join(' ')}</div>`).join('')}
     ${reported(d.rating_scale_applicability) ? `<p><b>Scale applicability</b> ${cell(d, 'rating_scale_applicability', d.defect_id)}</p>` : ''}
