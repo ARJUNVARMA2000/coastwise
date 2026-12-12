@@ -1,19 +1,9 @@
 # Coastwise
 
-Capstone workspace for scoring inspection reports with LLMs, reviewing source-linked evidence and comparing outputs with human labels.
+Coastwise extracts findings from inspection PDFs, displays the source evidence and exports the results. It includes forecasting and feature importance analysis.
 
-The complete application, tests and reproduction instructions are in [Method A](Method%20A/README.md).
+Start with the [setup and handover guide](Coastwise-Setup.md) for local startup, Railway settings, both OpenRouter keys and the transfer checklist. The [application README](Method%20A/README.md) covers extraction, analysis and testing in more detail.
 
-Live workspace: https://coastwise-production.up.railway.app
+The bundled examples are Alameda 2017, Berkeley 2017 and six Southwest Brooklyn DSNY inspections from 2020 through 2025. New uploads use the layout reader with OCR. Open the coverage notice before using a partial result.
 
-## Run locally
-
-```sh
-cd "Method A"
-uv sync
-uv run coastwise serve
-```
-
-Copy `Method A/.env.example` to `Method A/.env` and supply your own OpenRouter key to run assessments. Source previews require no API key.
-
-The verified release bundle contains the Alameda 2017, Berkeley 2017 and DSNY 2016 source PDFs and saved Method A outputs. The full UI is included. Credentials, private provider reasoning and runtime state are excluded.
+[Hosted workspace](https://coastwise-production.up.railway.app)
